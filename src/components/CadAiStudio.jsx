@@ -162,6 +162,8 @@ export default function CadAiStudio({ showFeedback }) {
   const [zoom, setZoom] = useState(1);
   const [hiddenLayers, setHiddenLayers] = useState({});
   const [underlayOpacity, setUnderlayOpacity] = useState(0.25);
+  const [viewMode, setViewMode] = useState('cad'); // 'cad' | 'pdf'
+  const [pdfPage, setPdfPage] = useState(1);
 
   const loadJobs = async (silent = false) => {
     if (!silent) setLoading(true);
@@ -252,12 +254,14 @@ export default function CadAiStudio({ showFeedback }) {
         fileType: uploadedFile?.type || '',
         fileData: uploadedFile?.dataUrl || '',
         sourcePreview: uploadedFile?.previewUrl || '',
+        pdfPage: Number(pdfPage) || 1,
         clientTracedEntities,
         apiKey: geminiApiKey.trim()
       });
 
       if (res.job) {
         setSelectedJob(res.job);
+        setViewMode('cad');
         setZoom(1);
         setHiddenLayers({});
         await loadJobs(true);
@@ -450,7 +454,7 @@ export default function CadAiStudio({ showFeedback }) {
     } else {
       drawEntities();
     }
-  }, [selectedJob, zoom, hiddenLayers, underlayOpacity]);
+  }, [selectedJob, zoom, hiddenLayers, underlayOpacity, viewMode]);
 
   return (
     <div className="space-y-5">
@@ -484,7 +488,7 @@ export default function CadAiStudio({ showFeedback }) {
               className="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-lg transition-all"
             >
               <Download className="w-4 h-4" />
-              โหลดปลั๊กอิน AutoCAD v7.0 (.lsp)
+              โหลดปลั๊กอิน AutoCAD v7.5 (.lsp)
             </a>
             <button
               type="button"
@@ -723,14 +727,41 @@ export default function CadAiStudio({ showFeedback }) {
                 <div className="text-[11px] text-slate-400 mt-0.5 flex flex-wrap items-center gap-2">
                   <span>Scale {selectedJob.scale || '1:50'}</span>
                   <span>•</span>
-                  <span>{selectedJob.entities?.length || 0} เส้น/ชิ้นส่วน</span>
+                  <span>{(selectedJob.entities?.length || 0).toLocaleString()} เส้น/ชิ้นส่วน</span>
                   <span>•</span>
                   <span className="text-emerald-400 font-mono">{selectedJob.engine}</span>
+                  {selectedJob.hasPdf && (
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">
+                      ✓ Native PDFIMPORT 100% ใน AutoCAD
+                    </span>
+                  )}
                 </div>
               )}
             </div>
 
             <div className="flex items-center gap-1.5">
+              {selectedJob?.hasPdf && (
+                <div className="flex rounded-lg bg-slate-900 border border-slate-700 p-0.5 mr-1">
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('cad')}
+                    className={`px-2 py-1 rounded text-[10px] font-bold transition-colors ${
+                      viewMode === 'cad' ? 'bg-emerald-600 text-white' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    เส้น CAD
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode('pdf')}
+                    className={`px-2 py-1 rounded text-[10px] font-bold transition-colors ${
+                      viewMode === 'pdf' ? 'bg-indigo-600 text-white' : 'text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    PDF ต้นฉบับ
+                  </button>
+                </div>
+              )}
               <button
                 type="button"
                 onClick={() => setZoom(z => Math.min(4, Number((z + 0.25).toFixed(2))))}
@@ -767,14 +798,22 @@ export default function CadAiStudio({ showFeedback }) {
             </div>
           </div>
 
-          {/* 2D CAD Canvas */}
+          {/* 2D CAD Canvas OR Original PDF Preview */}
           <div className="relative rounded-2xl overflow-hidden border border-slate-800 bg-[#0b1120]">
-            <canvas
-              ref={canvasRef}
-              width={860}
-              height={460}
-              className="w-full h-[340px] sm:h-[420px] object-contain block"
-            />
+            {viewMode === 'pdf' && selectedJob?.hasPdf ? (
+              <iframe
+                src={api.getCadAiPdfUrl(selectedJob.id)}
+                title={selectedJob.title}
+                className="w-full h-[340px] sm:h-[420px] bg-white block"
+              />
+            ) : (
+              <canvas
+                ref={canvasRef}
+                width={860}
+                height={460}
+                className="w-full h-[340px] sm:h-[420px] object-contain block"
+              />
+            )}
             {selectedJob?.sourcePreview && (
               <div className="absolute bottom-2.5 left-2.5 px-3 py-1.5 rounded-xl bg-slate-900/90 border border-slate-700 flex items-center gap-2 text-[11px] text-slate-200 backdrop-blur">
                 <ImageIcon className="w-3.5 h-3.5 text-amber-400" />

@@ -1582,6 +1582,8 @@ export const DataService = {
       sourceFileName: jobData.sourceFileName || '',
       sourceFileType: jobData.sourceFileType || '',
       sourcePreview: jobData.sourcePreview || '',
+      hasPdf: Boolean(jobData.hasPdf),
+      pdfPage: Number(jobData.pdfPage) || 1,
       layers: jobData.layers || [],
       entities: jobData.entities || [],
       status: jobData.status || 'queued', // queued | ready | drawn
@@ -1598,6 +1600,57 @@ export const DataService = {
     jobs.unshift(newJob);
     writeLocalJson('cad_ai_jobs', jobs.slice(0, 50));
     return newJob;
+  },
+
+  async saveCadAiSourceFile(jobId, { fileName, mimeType, base64Data }) {
+    if (!jobId || !base64Data) return false;
+    const cleanB64 = String(base64Data).replace(/^data:[^;]+;base64,/, '');
+    // Keep within MongoDB 16MB doc limit (~10MB raw PDF)
+    if (cleanB64.length > 14 * 1024 * 1024) return false;
+    const record = {
+      jobId,
+      fileName: fileName || `${jobId}.pdf`,
+      mimeType: mimeType || 'application/pdf',
+      base64Data: cleanB64,
+      createdAt: new Date().toISOString()
+    };
+    const database = await connectDB();
+    if (database) {
+      await database.collection('cad_ai_files').updateOne(
+        { jobId },
+        { $set: record },
+        { upsert: true }
+      );
+      return true;
+    }
+    const dir = path.join(DATA_DIR, 'cad_ai_files');
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `${jobId}.pdf`), Buffer.from(cleanB64, 'base64'));
+    return true;
+  },
+
+  async getCadAiSourceFile(jobId) {
+    if (!jobId) return null;
+    const database = await connectDB();
+    if (database) {
+      const doc = await database.collection('cad_ai_files').findOne({ jobId });
+      if (doc && doc.base64Data) {
+        return {
+          fileName: doc.fileName || `${jobId}.pdf`,
+          mimeType: doc.mimeType || 'application/pdf',
+          buffer: Buffer.from(doc.base64Data, 'base64')
+        };
+      }
+    }
+    const localPath = path.join(DATA_DIR, 'cad_ai_files', `${jobId}.pdf`);
+    if (fs.existsSync(localPath)) {
+      return {
+        fileName: `${jobId}.pdf`,
+        mimeType: 'application/pdf',
+        buffer: fs.readFileSync(localPath)
+      };
+    }
+    return null;
   },
 
   async updateCadAiJob(id, updates) {
@@ -1623,10 +1676,13 @@ export const DataService = {
     const database = await connectDB();
     if (database) {
       await database.collection('cad_ai_jobs').deleteOne({ id });
+      await database.collection('cad_ai_files').deleteOne({ jobId: id }).catch(() => {});
       return true;
     }
     const jobs = readLocalJson('cad_ai_jobs', []);
     writeLocalJson('cad_ai_jobs', jobs.filter(j => j.id !== id));
+    const localPath = path.join(DATA_DIR, 'cad_ai_files', `${id}.pdf`);
+    if (fs.existsSync(localPath)) fs.unlinkSync(localPath);
     return true;
   },
 

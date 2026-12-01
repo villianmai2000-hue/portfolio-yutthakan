@@ -14,164 +14,572 @@ export const DEFAULT_CAD_LAYERS = [
 ];
 
 // =========================================================================
-// 1. Native Vector PDF Extractor (Zero API Key Required)
+// 1. Advanced Vector PDF Graphics State Engine (Zero API Key Required)
+//    - Full PDF Tokenizer (handles chained operators on same line)
+//    - CTM Transformation Matrix Stack (q / Q / cm)
+//    - Cubic Bezier Curves (c / v / y) + Automatic Circle Detection (เสาเข็ม/กริด)
+//    - Properly skips Clipping Paths (W / W* / n)
+//    - Maps PDF Stroke/Fill Colors (RG/rg/K/k/G/g) -> AutoCAD Layers
+//    - Prioritizes structural geometry (up to 12,000 entities)
 // =========================================================================
+function mulCtm(ctm, m) {
+  return [
+    ctm[0] * m[0] + ctm[2] * m[1],
+    ctm[1] * m[0] + ctm[3] * m[1],
+    ctm[0] * m[2] + ctm[2] * m[3],
+    ctm[1] * m[2] + ctm[3] * m[3],
+    ctm[0] * m[4] + ctm[2] * m[5] + ctm[4],
+    ctm[1] * m[4] + ctm[3] * m[5] + ctm[5]
+  ];
+}
+
+function applyCtm(ctm, x, y) {
+  return [
+    ctm[0] * x + ctm[2] * y + ctm[4],
+    ctm[1] * x + ctm[3] * y + ctm[5]
+  ];
+}
+
+function colorToLayer(r, g, b) {
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const sat = max - min;
+  if (sat < 0.12) {
+    if (max > 0.35 && max < 0.85) return 'A-GRID';
+    return 'S-CONC';
+  }
+  if (r > 0.65 && g < 0.35 && b < 0.35) return 'S-REBAR';
+  if (b > 0.55 && r < 0.35 && g < 0.45) return 'S-COL';
+  if (g > 0.55 && r < 0.40 && b < 0.40) return 'A-WALL';
+  if (r > 0.65 && b > 0.60 && g < 0.40) return 'S-BEAM';
+  if (g > 0.60 && b > 0.60 && r < 0.35) return 'A-DOOR';
+  if (r > 0.70 && g > 0.55 && b < 0.35) return 'A-DIM';
+  return 'S-CONC';
+}
+
+function tokenizePdfStream(str) {
+  const tokens = [];
+  const len = str.length;
+  let i = 0;
+
+  while (i < len) {
+    const ch = str.charCodeAt(i);
+    // Whitespace
+    if (ch <= 32) { i++; continue; }
+    // Comment % ... EOL
+    if (ch === 37) {
+      while (i < len && str.charCodeAt(i) !== 10 && str.charCodeAt(i) !== 13) i++;
+      continue;
+    }
+    // Literal string (...)
+    if (ch === 40) {
+      let depth = 1;
+      i++;
+      while (i < len && depth > 0) {
+        const c = str.charCodeAt(i);
+        if (c === 92) { i += 2; continue; } // backslash escape
+        if (c === 40) depth++;
+        else if (c === 41) depth--;
+        i++;
+      }
+      tokens.push('STR');
+      continue;
+    }
+    // Dict <<...>> or Hex string <...>
+    if (ch === 60) {
+      if (str.charCodeAt(i + 1) === 60) {
+        i += 2;
+        let depth = 1;
+        while (i < len - 1 && depth > 0) {
+          if (str.charCodeAt(i) === 60 && str.charCodeAt(i + 1) === 60) { depth++; i += 2; continue; }
+          if (str.charCodeAt(i) === 62 && str.charCodeAt(i + 1) === 62) { depth--; i += 2; continue; }
+          i++;
+        }
+        tokens.push('DICT');
+      } else {
+        i++;
+        while (i < len && str.charCodeAt(i) !== 62) i++;
+        i++;
+        tokens.push('HEX');
+      }
+      continue;
+    }
+    // Array [...]
+    if (ch === 91) {
+      let depth = 1;
+      i++;
+      while (i < len && depth > 0) {
+        const c = str.charCodeAt(i);
+        if (c === 91) depth++;
+        else if (c === 93) depth--;
+        i++;
+      }
+      tokens.push('ARR');
+      continue;
+    }
+    // Name /Foo
+    if (ch === 47) {
+      let start = i++;
+      while (i < len) {
+        const c = str.charCodeAt(i);
+        if (c <= 32 || c === 47 || c === 40 || c === 41 || c === 60 || c === 62 || c === 91 || c === 93 || c === 37) break;
+        i++;
+      }
+      tokens.push(str.slice(start, i));
+      continue;
+    }
+    // Number or Operator word
+    let start = i;
+    while (i < len) {
+      const c = str.charCodeAt(i);
+      if (c <= 32 || c === 47 || c === 40 || c === 41 || c === 60 || c === 62 || c === 91 || c === 93 || c === 37) break;
+      i++;
+    }
+    tokens.push(str.slice(start, i));
+  }
+  return tokens;
+}
+
+function tryDetectCircle(pts) {
+  if (!pts || pts.length < 8 || pts.length > 80) return null;
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  for (const [x, y] of pts) {
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (y < minY) minY = y;
+    if (y > maxY) maxY = y;
+  }
+  const w = maxX - minX;
+  const h = maxY - minY;
+  if (w < 1.5 || h < 1.5) return null;
+  const ratio = w / h;
+  if (ratio < 0.88 || ratio > 1.12) return null;
+
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+  const rAvg = (w + h) / 4;
+  for (const [x, y] of pts) {
+    const d = Math.hypot(x - cx, y - cy);
+    if (Math.abs(d - rAvg) > rAvg * 0.14) return null;
+  }
+  return { cx, cy, r: rAvg };
+}
+
 export function extractVectorsFromPdfBase64(base64Str, scaleRatio = 100) {
   try {
     const cleanB64 = String(base64Str || '').replace(/^data:[^;]+;base64,/, '');
     const buf = Buffer.from(cleanB64, 'base64');
     const rawLatin = buf.toString('latin1');
 
-    // Collect all content stream texts (uncompressed + FlateDecode)
+    // Find all object streams (skipping embedded images /Subtype /Image and font programs)
     const streams = [];
-    const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
-    let match;
-    while ((match = streamRegex.exec(rawLatin)) !== null) {
-      const streamBytes = Buffer.from(match[1], 'latin1');
+    const objRegex = /(\d+)\s+\d+\s+obj([\s\S]*?)endobj/g;
+    let objMatch;
+    while ((objMatch = objRegex.exec(rawLatin)) !== null) {
+      const body = objMatch[2];
+      const streamStart = body.indexOf('stream');
+      if (streamStart === -1) continue;
+      const dictPart = body.slice(0, streamStart);
+      // Skip raster images, ICC profiles, fonts, metadata
+      if (/\/Subtype\s*\/Image\b|\/Subtype\s*\/XML\b|\/Type\s*\/Metadata\b|\/Length1\b|\/CIDFontType|\/ToUnicode/i.test(dictPart)) {
+        continue;
+      }
+      const endStreamIdx = body.lastIndexOf('endstream');
+      if (endStreamIdx <= streamStart) continue;
+      let dataStart = streamStart + 6;
+      if (body[dataStart] === '\r' && body[dataStart + 1] === '\n') dataStart += 2;
+      else if (body[dataStart] === '\n' || body[dataStart] === '\r') dataStart += 1;
+
+      const rawStream = body.slice(dataStart, endStreamIdx);
+      const streamBytes = Buffer.from(rawStream, 'latin1');
       let decoded = null;
-      try {
-        decoded = zlib.inflateSync(streamBytes).toString('latin1');
-      } catch {
+      if (/\/FlateDecode\b/.test(dictPart)) {
         try {
-          decoded = zlib.inflateRawSync(streamBytes).toString('latin1');
+          decoded = zlib.inflateSync(streamBytes).toString('latin1');
         } catch {
-          // Could already be uncompressed PDF operators
-          if (/[0-9.\-]+\s+[0-9.\-]+\s+[ml]\b/.test(match[1])) {
+          try {
+            decoded = zlib.inflateRawSync(streamBytes).toString('latin1');
+          } catch {
+            decoded = null;
+          }
+        }
+      } else {
+        decoded = rawStream;
+      }
+
+      if (decoded && /[\s\r\n][mlcSsfB]\b/.test(decoded)) {
+        // Optional Form XObject /Matrix [a b c d e f]
+        let initCtm = [1, 0, 0, 1, 0, 0];
+        const matMatch = dictPart.match(/\/Matrix\s*\[\s*(-?\d*\.?\d+)\s+(-?\d*\.?\d+)\s+(-?\d*\.?\d+)\s+(-?\d*\.?\d+)\s+(-?\d*\.?\d+)\s+(-?\d*\.?\d+)\s*\]/);
+        if (matMatch) {
+          initCtm = matMatch.slice(1, 7).map(Number);
+        }
+        streams.push({ content: decoded, initCtm });
+      }
+    }
+
+    // Fallback scan if PDF used object streams or unusual structure
+    if (streams.length === 0) {
+      const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+      let match;
+      while ((match = streamRegex.exec(rawLatin)) !== null) {
+        const streamBytes = Buffer.from(match[1], 'latin1');
+        let decoded = null;
+        try { decoded = zlib.inflateSync(streamBytes).toString('latin1'); } catch {
+          try { decoded = zlib.inflateRawSync(streamBytes).toString('latin1'); } catch {
             decoded = match[1];
           }
         }
-      }
-      if (decoded && (decoded.includes(' l') || decoded.includes(' re') || decoded.includes(' m'))) {
-        streams.push(decoded);
+        if (decoded && /[\s\r\n][mlcSsfB]\b/.test(decoded)) {
+          streams.push({ content: decoded, initCtm: [1, 0, 0, 1, 0, 0] });
+        }
       }
     }
 
     const ptToMm = 0.3527778 * (Number(scaleRatio) || 100);
     const rawEntities = [];
 
-    for (const content of streams) {
-      // Tokenize PDF path commands
-      const lines = content.replace(/\r/g, '\n').split('\n');
-      let curX = 0;
-      let curY = 0;
-      let startX = 0;
-      let startY = 0;
+    for (const st of streams) {
+      const tokens = tokenizePdfStream(st.content);
+      const stateStack = [];
+      let ctm = [...st.initCtm];
+      let strokeLayer = 'S-CONC';
+      let fillLayer = 'S-CONC';
+      let inText = false;
 
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
+      // Path accumulator: array of { pts: [[x,y],...], closed: bool, hasCurve: bool }
+      let subpaths = [];
+      let curSub = null;
+      let curPt = [0, 0];
+      const numStack = [];
 
-        // Rectangle: x y w h re
-        const reMatch = trimmed.match(/(-?\d*\.?\d+)\s+(-?\d*\.?\d+)\s+(-?\d*\.?\d+)\s+(-?\d*\.?\d+)\s+re\b/);
-        if (reMatch) {
-          const x = parseFloat(reMatch[1]) * ptToMm;
-          const y = parseFloat(reMatch[2]) * ptToMm;
-          const w = parseFloat(reMatch[3]) * ptToMm;
-          const h = parseFloat(reMatch[4]) * ptToMm;
-          if (Math.abs(w) > 1 && Math.abs(h) > 1) {
-            rawEntities.push({
-              type: 'RECT',
-              layer: 'PDF-TRACE',
-              x: Number(x.toFixed(1)),
-              y: Number(y.toFixed(1)),
-              w: Number(w.toFixed(1)),
-              h: Number(h.toFixed(1))
-            });
+      const flushPath = (paintOp) => {
+        if (subpaths.length === 0) return;
+        const isStroke = paintOp === 'S' || paintOp === 's' || paintOp === 'B' || paintOp === 'B*' || paintOp === 'b' || paintOp === 'b*';
+        const autoClose = paintOp === 's' || paintOp === 'b' || paintOp === 'b*' || paintOp === 'f' || paintOp === 'F' || paintOp === 'f*';
+        const layer = isStroke ? strokeLayer : fillLayer;
+
+        for (const sp of subpaths) {
+          const pts = sp.pts;
+          if (pts.length < 2) continue;
+          const closed = sp.closed || autoClose;
+
+          // 1. Detect Circle (piles / grid bubbles / columns)
+          if (closed && sp.hasCurve) {
+            const circ = tryDetectCircle(pts);
+            if (circ) {
+              rawEntities.push({
+                type: 'CIRCLE',
+                layer,
+                cx: Number((circ.cx * ptToMm).toFixed(1)),
+                cy: Number((circ.cy * ptToMm).toFixed(1)),
+                r: Number((circ.r * ptToMm).toFixed(1)),
+                _score: circ.r * 6.28
+              });
+              continue;
+            }
           }
-          continue;
-        }
 
-        // MoveTo: x y m
-        const mMatch = trimmed.match(/(-?\d*\.?\d+)\s+(-?\d*\.?\d+)\s+m\b/);
-        if (mMatch) {
-          curX = parseFloat(mMatch[1]) * ptToMm;
-          curY = parseFloat(mMatch[2]) * ptToMm;
-          startX = curX;
-          startY = curY;
-          continue;
-        }
-
-        // LineTo: x y l
-        const lMatch = trimmed.match(/(-?\d*\.?\d+)\s+(-?\d*\.?\d+)\s+l\b/);
-        if (lMatch) {
-          const nx = parseFloat(lMatch[1]) * ptToMm;
-          const ny = parseFloat(lMatch[2]) * ptToMm;
-          const len = Math.hypot(nx - curX, ny - curY);
-          if (len > 2) {
-            rawEntities.push({
-              type: 'LINE',
-              layer: 'PDF-TRACE',
-              x1: Number(curX.toFixed(1)),
-              y1: Number(curY.toFixed(1)),
-              x2: Number(nx.toFixed(1)),
-              y2: Number(ny.toFixed(1))
-            });
+          // 2. Single line segment
+          if (pts.length === 2 && !closed) {
+            const dx = (pts[1][0] - pts[0][0]) * ptToMm;
+            const dy = (pts[1][1] - pts[0][1]) * ptToMm;
+            const len = Math.hypot(dx, dy);
+            if (len > 0.5) {
+              rawEntities.push({
+                type: 'LINE',
+                layer,
+                x1: Number((pts[0][0] * ptToMm).toFixed(1)),
+                y1: Number((pts[0][1] * ptToMm).toFixed(1)),
+                x2: Number((pts[1][0] * ptToMm).toFixed(1)),
+                y2: Number((pts[1][1] * ptToMm).toFixed(1)),
+                _score: len
+              });
+            }
+            continue;
           }
-          curX = nx;
-          curY = ny;
-          continue;
+
+          // 3. Polyline (clean redundant consecutive points)
+          const mmPts = [];
+          let totalLen = 0;
+          for (let k = 0; k < pts.length; k++) {
+            const mx = Number((pts[k][0] * ptToMm).toFixed(1));
+            const my = Number((pts[k][1] * ptToMm).toFixed(1));
+            if (mmPts.length === 0) {
+              mmPts.push([mx, my]);
+            } else {
+              const prev = mmPts[mmPts.length - 1];
+              const d = Math.hypot(mx - prev[0], my - prev[1]);
+              if (d > 0.5) {
+                totalLen += d;
+                mmPts.push([mx, my]);
+              }
+            }
+          }
+          if (mmPts.length >= 2 && totalLen > 1) {
+            if (mmPts.length === 2 && !closed) {
+              rawEntities.push({
+                type: 'LINE',
+                layer,
+                x1: mmPts[0][0],
+                y1: mmPts[0][1],
+                x2: mmPts[1][0],
+                y2: mmPts[1][1],
+                _score: totalLen
+              });
+            } else {
+              rawEntities.push({
+                type: 'POLYLINE',
+                layer,
+                points: mmPts,
+                closed,
+                _score: totalLen
+              });
+            }
+          }
+        }
+        subpaths = [];
+        curSub = null;
+      };
+
+      const addCubicBezier = (p0, p1, p2, p3) => {
+        if (!curSub) {
+          curSub = { pts: [p0], closed: false, hasCurve: true };
+          subpaths.push(curSub);
+        }
+        curSub.hasCurve = true;
+        const steps = 6;
+        for (let s = 1; s <= steps; s++) {
+          const t = s / steps;
+          const u = 1 - t;
+          const bx = u * u * u * p0[0] + 3 * u * u * t * p1[0] + 3 * u * t * t * p2[0] + t * t * t * p3[0];
+          const by = u * u * u * p0[1] + 3 * u * u * t * p1[1] + 3 * u * t * t * p2[1] + t * t * t * p3[1];
+          curSub.pts.push([bx, by]);
+        }
+        curPt = p3;
+      };
+
+      for (let tIdx = 0; tIdx < tokens.length; tIdx++) {
+        const tok = tokens[tIdx];
+        // Fast numeric check
+        const firstCh = tok.charCodeAt(0);
+        if ((firstCh >= 48 && firstCh <= 57) || firstCh === 45 || firstCh === 43 || firstCh === 46) {
+          const v = Number(tok);
+          if (isFinite(v)) {
+            numStack.push(v);
+            continue;
+          }
         }
 
-        // ClosePath: h
-        if (trimmed === 'h' || trimmed.endsWith(' h')) {
-          const len = Math.hypot(startX - curX, startY - curY);
-          if (len > 2) {
-            rawEntities.push({
-              type: 'LINE',
-              layer: 'PDF-TRACE',
-              x1: Number(curX.toFixed(1)),
-              y1: Number(curY.toFixed(1)),
-              x2: Number(startX.toFixed(1)),
-              y2: Number(startY.toFixed(1))
-            });
-          }
-          curX = startX;
-          curY = startY;
+        // Ignore text blocks BT ... ET
+        if (tok === 'BT') { inText = true; numStack.length = 0; continue; }
+        if (tok === 'ET') { inText = false; numStack.length = 0; continue; }
+        if (inText) { numStack.length = 0; continue; }
+
+        switch (tok) {
+          case 'q':
+            stateStack.push({ ctm: [...ctm], strokeLayer, fillLayer });
+            break;
+          case 'Q':
+            if (stateStack.length > 0) {
+              const prev = stateStack.pop();
+              ctm = prev.ctm;
+              strokeLayer = prev.strokeLayer;
+              fillLayer = prev.fillLayer;
+            }
+            break;
+          case 'cm':
+            if (numStack.length >= 6) {
+              const m = numStack.slice(-6);
+              ctm = mulCtm(ctm, m);
+            }
+            break;
+          case 'RG':
+            if (numStack.length >= 3) {
+              const [r, g, b] = numStack.slice(-3);
+              strokeLayer = colorToLayer(r, g, b);
+            }
+            break;
+          case 'rg':
+            if (numStack.length >= 3) {
+              const [r, g, b] = numStack.slice(-3);
+              fillLayer = colorToLayer(r, g, b);
+            }
+            break;
+          case 'K':
+            if (numStack.length >= 4) {
+              const [c, m, y, k] = numStack.slice(-4);
+              strokeLayer = colorToLayer((1 - c) * (1 - k), (1 - m) * (1 - k), (1 - y) * (1 - k));
+            }
+            break;
+          case 'k':
+            if (numStack.length >= 4) {
+              const [c, m, y, k] = numStack.slice(-4);
+              fillLayer = colorToLayer((1 - c) * (1 - k), (1 - m) * (1 - k), (1 - y) * (1 - k));
+            }
+            break;
+          case 'G':
+            if (numStack.length >= 1) {
+              const g = numStack[numStack.length - 1];
+              strokeLayer = colorToLayer(g, g, g);
+            }
+            break;
+          case 'g':
+            if (numStack.length >= 1) {
+              const g = numStack[numStack.length - 1];
+              fillLayer = colorToLayer(g, g, g);
+            }
+            break;
+          case 'm':
+            if (numStack.length >= 2) {
+              const x = numStack[numStack.length - 2];
+              const y = numStack[numStack.length - 1];
+              curPt = applyCtm(ctm, x, y);
+              curSub = { pts: [curPt], closed: false, hasCurve: false };
+              subpaths.push(curSub);
+            }
+            break;
+          case 'l':
+            if (numStack.length >= 2) {
+              const x = numStack[numStack.length - 2];
+              const y = numStack[numStack.length - 1];
+              const np = applyCtm(ctm, x, y);
+              if (!curSub) {
+                curSub = { pts: [curPt], closed: false, hasCurve: false };
+                subpaths.push(curSub);
+              }
+              curSub.pts.push(np);
+              curPt = np;
+            }
+            break;
+          case 'c':
+            if (numStack.length >= 6) {
+              const [x1, y1, x2, y2, x3, y3] = numStack.slice(-6);
+              addCubicBezier(curPt, applyCtm(ctm, x1, y1), applyCtm(ctm, x2, y2), applyCtm(ctm, x3, y3));
+            }
+            break;
+          case 'v':
+            if (numStack.length >= 4) {
+              const [x2, y2, x3, y3] = numStack.slice(-4);
+              addCubicBezier(curPt, curPt, applyCtm(ctm, x2, y2), applyCtm(ctm, x3, y3));
+            }
+            break;
+          case 'y':
+            if (numStack.length >= 4) {
+              const [x1, y1, x3, y3] = numStack.slice(-4);
+              const p3 = applyCtm(ctm, x3, y3);
+              addCubicBezier(curPt, applyCtm(ctm, x1, y1), p3, p3);
+            }
+            break;
+          case 're':
+            if (numStack.length >= 4) {
+              const [x, y, w, h] = numStack.slice(-4);
+              const p1 = applyCtm(ctm, x, y);
+              const p2 = applyCtm(ctm, x + w, y);
+              const p3 = applyCtm(ctm, x + w, y + h);
+              const p4 = applyCtm(ctm, x, y + h);
+              curSub = { pts: [p1, p2, p3, p4], closed: true, hasCurve: false };
+              subpaths.push(curSub);
+              curPt = p1;
+            }
+            break;
+          case 'h':
+            if (curSub) curSub.closed = true;
+            break;
+          case 'W':
+          case 'W*':
+            // Clipping operator: keep path until 'n' (discard) or paint op
+            break;
+          case 'n':
+            // End path WITHOUT painting (discard clipping boxes!)
+            subpaths = [];
+            curSub = null;
+            break;
+          case 'S':
+          case 's':
+          case 'f':
+          case 'F':
+          case 'f*':
+          case 'B':
+          case 'B*':
+          case 'b':
+          case 'b*':
+            flushPath(tok);
+            break;
+          default:
+            break;
         }
+        numStack.length = 0;
       }
     }
 
     if (rawEntities.length === 0) {
-      return { success: false, entities: [], message: 'PDF นี้เป็นไฟล์ภาพสแกน (ไม่มีเส้นเวกเตอร์โดยตรง)' };
+      return { success: false, entities: [], message: 'PDF นี้เป็นไฟล์ภาพสแกน (ไม่มีเส้นเวกเตอร์โดยตรง — แนะนำเปิดใช้งาน Gemini Vision AI หรือนำเข้า AutoCAD ด้วย PDFIMPORT)' };
     }
 
-    // Normalize origin to (0,0) and cap at 2000 entities
+    // Deduplicate & prioritize structural geometry if huge (>12,000 entities)
+    const MAX_ENTITIES = 12000;
+    let selected = rawEntities;
+    if (selected.length > MAX_ENTITIES) {
+      // Keep ALL circles + longest polylines/lines first so SHX tiny text strokes don't starve main blueprint!
+      const circles = selected.filter(e => e.type === 'CIRCLE');
+      const others = selected
+        .filter(e => e.type !== 'CIRCLE')
+        .sort((a, b) => (b._score || 0) - (a._score || 0));
+      selected = [...circles, ...others].slice(0, MAX_ENTITIES);
+    }
+
+    // Normalize origin cleanly to (0,0)
     let minX = Infinity;
     let minY = Infinity;
-    for (const e of rawEntities) {
+    for (const e of selected) {
       if (e.type === 'LINE') {
         minX = Math.min(minX, e.x1, e.x2);
         minY = Math.min(minY, e.y1, e.y2);
-      } else if (e.type === 'RECT') {
-        minX = Math.min(minX, e.x, e.x + e.w);
-        minY = Math.min(minY, e.y, e.y + e.h);
+      } else if (e.type === 'CIRCLE') {
+        minX = Math.min(minX, e.cx - e.r);
+        minY = Math.min(minY, e.cy - e.r);
+      } else if (e.type === 'POLYLINE') {
+        for (const p of e.points) {
+          if (p[0] < minX) minX = p[0];
+          if (p[1] < minY) minY = p[1];
+        }
       }
     }
+    if (!isFinite(minX)) { minX = 0; minY = 0; }
 
-    const normalized = rawEntities.slice(0, 2000).map(e => {
-      if (e.type === 'LINE') {
+    const normalized = selected.map(e => {
+      const { _score, ...clean } = e;
+      if (clean.type === 'LINE') {
         return {
-          ...e,
-          x1: Number((e.x1 - minX).toFixed(1)),
-          y1: Number((e.y1 - minY).toFixed(1)),
-          x2: Number((e.x2 - minX).toFixed(1)),
-          y2: Number((e.y2 - minY).toFixed(1))
+          ...clean,
+          x1: Number((clean.x1 - minX).toFixed(1)),
+          y1: Number((clean.y1 - minY).toFixed(1)),
+          x2: Number((clean.x2 - minX).toFixed(1)),
+          y2: Number((clean.y2 - minY).toFixed(1))
         };
       }
-      if (e.type === 'RECT') {
+      if (clean.type === 'CIRCLE') {
         return {
-          ...e,
-          x: Number((e.x - minX).toFixed(1)),
-          y: Number((e.y - minY).toFixed(1))
+          ...clean,
+          cx: Number((clean.cx - minX).toFixed(1)),
+          cy: Number((clean.cy - minY).toFixed(1))
         };
       }
-      return e;
+      if (clean.type === 'POLYLINE') {
+        return {
+          ...clean,
+          points: clean.points.map(([px, py]) => [Number((px - minX).toFixed(1)), Number((py - minY).toFixed(1))])
+        };
+      }
+      return clean;
     });
 
+    const circleCount = normalized.filter(e => e.type === 'CIRCLE').length;
     return {
       success: true,
       entities: normalized,
-      message: `แปลงเส้นเวกเตอร์จาก PDF สำเร็จทั้งหมด ${normalized.length} เส้น`
+      message: `แปลงเส้นเวกเตอร์ PDF สำเร็จ ${normalized.length.toLocaleString()} ชิ้นส่วน (วงกลม/เสาเข็ม ${circleCount} วง) พร้อมรองรับ Native PDFIMPORT 100% ใน AutoCAD 2022`
     };
   } catch (err) {
     return { success: false, entities: [], message: 'ไม่สามารถแกะเวกเตอร์ PDF: ' + err.message };
@@ -788,7 +1196,7 @@ export function generateAutoLisp(job, { autoExecute = false } = {}) {
   lines.push('');
   lines.push('(defun ai-cad-draw-current (basePt / ox oy)');
   lines.push('  (setq ox (float (car basePt)) oy (float (cadr basePt)))');
-  lines.push(`  (princ "\\n[AI CAD] กำลังเขียนแบบสด: ${esc(job.title || 'CAD AI Job')} (${entities.length} ชิ้นส่วน)...")`);
+  lines.push(`  (princ "\\n[AI CAD] Drawing live (${entities.length} entities)...")`);
 
   for (const lyr of layers) {
     lines.push(`  (ai-cad-mk-layer "${esc(lyr.name)}" ${Number(lyr.color) || 7})`);
@@ -821,12 +1229,12 @@ export function generateAutoLisp(job, { autoExecute = false } = {}) {
   }
 
   lines.push('  (command "._ZOOM" "_E")');
-  lines.push(`  (princ "\\n[✓ เขียนแบบสดเสร็จสมบูรณ์!] ${esc(job.title || '')} | ทั้งหมด ${entities.length} ชิ้นส่วน\\n")`);
+  lines.push(`  (princ "\\n[OK] AI CAD Drawing Complete! Entities: ${entities.length}\\n")`);
   lines.push('  (princ)');
   lines.push(')');
   lines.push('');
   lines.push('(defun c:AI_RUN_JOB (/ pt)');
-  lines.push('  (setq pt (getpoint "\\nคลิกจุดวางแบบใน AutoCAD (หรือกด Enter เพื่อวางที่ 0,0): "))');
+  lines.push('  (setq pt (getpoint "\\nClick insertion point in AutoCAD (Enter = 0,0): "))');
   lines.push('  (if (null pt) (setq pt (list 0.0 0.0 0.0)))');
   lines.push('  (ai-cad-draw-current pt)');
   lines.push(')');
@@ -834,7 +1242,7 @@ export function generateAutoLisp(job, { autoExecute = false } = {}) {
   if (autoExecute) {
     lines.push('(ai-cad-draw-current (if (boundp (quote *ai-cad-base-pt*)) *ai-cad-base-pt* (list 0.0 0.0 0.0)))');
   } else {
-    lines.push('(princ "\\n[✓ โหลดสคริปต์ AI CAD แล้ว] พิมพ์คำสั่ง AI_RUN_JOB เพื่อวางแบบลงใน Drawing ทันที!\\n")');
+    lines.push('(princ "\\n[OK] Loaded AI CAD script. Type AI_RUN_JOB to draw!\\n")');
   }
 
   return lines.join('\r\n');

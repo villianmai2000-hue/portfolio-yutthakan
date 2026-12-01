@@ -824,8 +824,10 @@
 )
 
 ;;; =========================================================================
-;;; 11. ระบบ AI เขียนแบบ AutoCAD สด (PDF / รูปภาพ -> วาดสดเข้า AutoCAD 2022)
-;;; คำสั่ง: AI_DRAW (วาดสดทันที), AI_LIVE (โหมดรอรับคำสั่งวาดสดเรียลไทม์), AI_CAD_WEB
+;;; 11. ระบบ AI เขียนแบบ AutoCAD สด v7.5 (PDF / รูปภาพ -> วาดสดเข้า AutoCAD 2022)
+;;; - ถ้าเป็นไฟล์ PDF -> ใช้ Native _.-PDFIMPORT ของ AutoCAD 2022 แท้ 100% ไม่เพี้ยน!
+;;; - ถ้าเป็น AI / รูปภาพ / แชท -> โหลดสคริปต์ .lsp ผ่าน curl.exe (Binary-Safe ไม่ตัดข้อความ)
+;;; คำสั่ง: AI_DRAW (วาดสดทันที), AI_LIVE (รอรับคำสั่งสด Real-Time), AI_CAD_WEB
 ;;; =========================================================================
 (defun ai-cad-http-get (url / http res)
   (setq res "")
@@ -847,6 +849,27 @@
   (if (null res) "" res)
 )
 
+;;; ดาวน์โหลดไฟล์แบบ Binary-Safe ด้วย curl.exe (ไม่พังจากขีดจำกัด write-line หรือภาษาไทย)
+(defun ai-cad-download-file (url outPath / wsh cmd res)
+  (if (findfile outPath) (vl-file-delete outPath))
+  (setq wsh (vlax-create-object "WScript.Shell"))
+  (if wsh
+    (progn
+      (setq cmd (strcat "curl.exe -sSL --max-time 30 -o \"" outPath "\" \"" url "\""))
+      (vl-catch-all-apply
+        (function (lambda ()
+          (setq res (vlax-invoke-method wsh 'Run cmd 0 vlax-true))
+        ))
+      )
+      (vlax-release-object wsh)
+    )
+  )
+  (if (and (findfile outPath) (> (vl-file-size outPath) 20))
+    T
+    nil
+  )
+)
+
 (defun ai-cad-http-post-empty (url / http)
   (setq http (vlax-create-object "MSXML2.ServerXMLHTTP.6.0"))
   (if (null http) (setq http (vlax-create-object "WinHttp.WinHttpRequest.5.1")))
@@ -864,12 +887,15 @@
   )
 )
 
-(defun ai-cad-exec-latest (basePt / statusRaw parts jobId pushId jobTitle lspCode tmpFile f)
+(defun ai-cad-exec-latest (basePt / statusRaw parts jobId pushId jobTitle hasPdf scaleNum pdfPage pdfFile tmpLsp oldFiledia scaleInp scaleFactor err)
   (setq statusRaw (ai-cad-http-get "https://portfolio-yutthakan.onrender.com/api/cad-ai/live/status.txt"))
   (setq parts (rebar-str-split "|" (vl-string-trim " \t\r\n" statusRaw)))
   (setq jobId (if (>= (length parts) 1) (nth 0 parts) "NONE"))
   (setq pushId (if (>= (length parts) 2) (nth 1 parts) "0"))
   (setq jobTitle (if (>= (length parts) 3) (nth 2 parts) "CAD AI Job"))
+  (setq hasPdf (if (>= (length parts) 5) (nth 4 parts) "0"))
+  (setq scaleNum (if (>= (length parts) 6) (nth 5 parts) "100"))
+  (setq pdfPage (if (>= (length parts) 7) (nth 6 parts) "1"))
 
   (if (or (= jobId "") (= jobId "NONE") (= jobId "ERROR"))
     (progn
@@ -877,41 +903,75 @@
       nil
     )
     (progn
-      (princ (strcat "\n[AI CAD] กำลังดาวน์โหลดแบบ: " jobTitle " ..."))
+      (princ (strcat "\n[AI CAD] พบแบบล่าสุด: " jobTitle))
       (setq *ai-cad-base-pt* basePt)
-      (setq lspCode (ai-cad-http-get "https://portfolio-yutthakan.onrender.com/api/cad-ai/live/latest.lsp?auto=1"))
-      (if (and lspCode (> (strlen lspCode) 20))
+
+      ;; กรณีมีไฟล์ PDF ต้นฉบับ -> ใช้ Native _.-PDFIMPORT ของ AutoCAD 2022 แท้ 100% (ไม่เพี้ยนเลย!)
+      (if (= hasPdf "1")
         (progn
-          (setq tmpFile (strcat (getenv "TEMP") "\\ai_cad_live_job.lsp"))
-          (setq f (open tmpFile "w"))
-          (if f
+          (princ "\n[AI CAD] กำลังดาวน์โหลดไฟล์ PDF ต้นฉบับเพื่อนำเข้าด้วย AutoCAD Native PDFIMPORT (ความแม่นยำ 100%)...")
+          (setq pdfFile (strcat (getenv "TEMP") "\\ai_cad_live.pdf"))
+          (if (ai-cad-download-file "https://portfolio-yutthakan.onrender.com/api/cad-ai/live/latest.pdf" pdfFile)
             (progn
-              (write-line lspCode f)
-              (close f)
-              (load tmpFile)
+              (setq scaleFactor (if (and scaleNum (> (atof scaleNum) 0.0)) (atof scaleNum) 1.0))
+              (princ (strcat "\n[AI CAD] กำลังนำเข้า PDF หน้า " pdfPage " ที่จุดวาง (Scale x" (rtos scaleFactor 2 2) ")..."))
+              (setq oldFiledia (getvar "FILEDIA"))
+              (setvar "FILEDIA" 0)
+              (setq err (vl-catch-all-apply
+                (function (lambda ()
+                  (command "_.-PDFIMPORT" "_F" pdfFile pdfPage basePt (rtos scaleFactor 2 4) "0")
+                  (command "._ZOOM" "_E")
+                ))
+              ))
+              (setvar "FILEDIA" oldFiledia)
+              (if (vl-catch-all-error-p err)
+                (progn
+                  (princ (strcat "\n[AI CAD Warning] Native PDFIMPORT แจ้งเตือน: " (vl-catch-all-error-message err)))
+                  (princ "\n[AI CAD] กำลังสลับมาวาดด้วยสคริปต์เวกเตอร์ LISP แทน...")
+                  (setq tmpLsp (strcat (getenv "TEMP") "\\ai_cad_live_job.lsp"))
+                  (if (ai-cad-download-file "https://portfolio-yutthakan.onrender.com/api/cad-ai/live/latest.lsp?auto=1" tmpLsp)
+                    (load tmpLsp)
+                  )
+                )
+                (princ (strcat "\n[✓ นำเข้า PDF แบบเวกเตอร์แท้ 100% สำเร็จ!] " jobTitle))
+              )
               (ai-cad-http-post-empty (strcat "https://portfolio-yutthakan.onrender.com/api/cad-ai/jobs/" jobId "/mark-drawn"))
               (setq *ai-cad-last-push* (strcat jobId "|" pushId))
               T
             )
             (progn
-              (princ "\n[AI CAD] ไม่สามารถสร้างไฟล์ชั่วคราวใน TEMP ได้")
+              (princ "\n[AI CAD] ดาวน์โหลดไฟล์ PDF ไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ต")
               nil
             )
           )
         )
+        ;; กรณีไม่ใช่ PDF (AI Vision / โครงสร้าง / รูปภาพ / ส่งจากแชท) -> ดาวน์โหลด .lsp ด้วย curl แล้วรันทันที
         (progn
-          (princ "\n[AI CAD] ดึงข้อมูลสคริปต์ไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ต")
-          nil
+          (princ "\n[AI CAD] กำลังดาวน์โหลดสคริปต์เส้น CAD (Binary-Safe)...")
+          (setq tmpLsp (strcat (getenv "TEMP") "\\ai_cad_live_job.lsp"))
+          (if (ai-cad-download-file "https://portfolio-yutthakan.onrender.com/api/cad-ai/live/latest.lsp?auto=1" tmpLsp)
+            (progn
+              (load tmpLsp)
+              (ai-cad-http-post-empty (strcat "https://portfolio-yutthakan.onrender.com/api/cad-ai/jobs/" jobId "/mark-drawn"))
+              (setq *ai-cad-last-push* (strcat jobId "|" pushId))
+              T
+            )
+            (progn
+              (princ "\n[AI CAD] ดาวน์โหลดสคริปต์ไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ต")
+              nil
+            )
+          )
         )
       )
     )
   )
 )
 
-;;; คำสั่ง AI_DRAW / CAD_AI: ดึงแบบล่าสุดจากเว็บ/AI มาวาดสดลงใน AutoCAD ทันที
+;;; คำสั่ง AI_DRAW / CAD_AI: ดึงแบบล่าสุดจากเว็บ/AI มาเขียนสดลงใน AutoCAD ทันที
 (defun c:AI_DRAW (/ pt)
   (princ "\n=======================================================")
-  (princ "\n  [AI CAD] ดึงแบบจาก PDF/รูปภาพ มาเขียนสดใน AutoCAD 2022")
+  (princ "\n  [AI CAD v7.5] ดึงแบบจาก PDF/รูปภาพ เขียนสดใน AutoCAD 2022")
+  (princ "\n  (รองรับ Native PDFIMPORT 100% แม่นยำทุกเส้น/วงกลม/เสาเข็ม)")
   (princ "\n=======================================================")
   (setq pt (getpoint "\nคลิกจุดวางแบบใน AutoCAD (หรือกด Enter เพื่อวางที่ 0,0): "))
   (if (null pt) (setq pt (list 0.0 0.0 0.0)))
@@ -923,7 +983,7 @@
 ;;; คำสั่ง AI_LIVE: เปิดโหมดรอรับคำสั่งวาดสดอัตโนมัติแบบ Real-Time จากหน้าเว็บ / แชท AI
 (defun c:AI_LIVE (/ pt loopCount statusRaw parts jobId pushId jobTitle jobStatus key offsetX)
   (princ "\n=======================================================")
-  (princ "\n  [AI CAD LIVE MODE] เชื่อมต่อรอรับคำสั่งเขียนสด Real-Time!")
+  (princ "\n  [AI CAD LIVE MODE v7.5] เชื่อมต่อรอรับคำสั่งเขียนสด Real-Time!")
   (princ "\n  - กดส่งแบบจากหน้าเว็บ หรือส่ง PDF/รูปในแชท AI -> วาดสดทันที")
   (princ "\n  - กดปุ่ม ESC เพื่อออกจากโหมดรอรับสดได้ตลอดเวลา")
   (princ "\n=======================================================")
@@ -946,7 +1006,7 @@
       (progn
         (princ (strcat "\n\n>>> [AI LIVE] พบคำสั่งเขียนแบบใหม่: " jobTitle " -> เริ่มวาดสดทันที!"))
         (ai-cad-exec-latest (list (+ (car pt) offsetX) (cadr pt) 0.0))
-        (setq offsetX (+ offsetX 15000.0))
+        (setq offsetX (+ offsetX 20000.0))
         (princ "\n[AI LIVE] รอรับแบบถัดไป... (กด ESC เพื่อหยุด)")
       )
     )
@@ -966,7 +1026,7 @@
 ;;; คำสั่งช่วยเหลือ
 (defun c:REBAR_HELP ()
   (princ "\n=======================================================")
-  (princ "\n   คำสั่งใช้งาน Yutthakan Structural & AI CAD Sync v7.0")
+  (princ "\n   คำสั่งใช้งาน Yutthakan Structural & AI CAD Sync v7.5")
   (princ "\n=======================================================")
   (princ "\n  [หมวด AI เขียนแบบสดจาก PDF/รูปภาพ]")
   (princ "\n  AI_DRAW       : ดึงแบบ CAD ล่าสุดจากเว็บ/AI มาวาดสดใน AutoCAD ทันที")
@@ -997,8 +1057,8 @@
 
 ;;; ข้อความแสดงเมื่อโหลดปลั๊กอินสำเร็จ
 (princ "\n=======================================================")
-(princ "\n[สำเร็จ] โหลดปลั๊กอิน Yutthakan Rebar & AI CAD Live Sync v7.0 เรียบร้อย!")
-(princ "\n  - พิมพ์ AI_DRAW  : ดึงแบบ PDF/รูปภาพจากเว็บมาวาดสดใน AutoCAD ทันที")
+(princ "\n[สำเร็จ] โหลดปลั๊กอิน Yutthakan Rebar & AI CAD Live Sync v7.5 เรียบร้อย!")
+(princ "\n  - พิมพ์ AI_DRAW  : นำเข้า PDF แบบเวกเตอร์แท้ 100% (Native PDFIMPORT) หรือวาดสดจาก AI")
 (princ "\n  - พิมพ์ AI_LIVE  : เปิดโหมดรอรับคำสั่งวาดสด Real-Time จากเว็บและแชท AI")
 (princ "\n  - พิมพ์ REBAR_SYNC หรือ SYNC_MENU : ถอดเหล็กเส้น & วัสดุโครงสร้าง")
 (princ "\n=======================================================\n")

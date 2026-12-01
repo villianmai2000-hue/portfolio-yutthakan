@@ -1002,7 +1002,18 @@ app.post('/api/cad-ai/analyze', async (req, res) => {
       }
     }
 
+    const jobId = `cad-${Date.now()}`;
+    let hasPdf = false;
+    if (isPdf && fileData) {
+      hasPdf = await DataService.saveCadAiSourceFile(jobId, {
+        fileName: fileName || `${jobId}.pdf`,
+        mimeType: 'application/pdf',
+        base64Data: fileData
+      });
+    }
+
     const savedJob = await DataService.createCadAiJob({
+      id: jobId,
       title: title || cadResult.title,
       summary: cadResult.summary || engineNote,
       category: drawingType,
@@ -1013,6 +1024,8 @@ app.post('/api/cad-ai/analyze', async (req, res) => {
       sourceFileName: fileName,
       sourceFileType: fileType,
       sourcePreview: sourcePreview && sourcePreview.length < 300000 ? sourcePreview : '',
+      hasPdf,
+      pdfPage: Number(req.body?.pdfPage) || 1,
       layers: cadResult.layers,
       entities: cadResult.entities,
       status: 'queued'
@@ -1121,17 +1134,48 @@ app.get('/api/cad-ai/jobs/:id/export.scr', async (req, res) => {
   }
 });
 
+// Serve Original PDF for exact Native AutoCAD PDFIMPORT & Web Preview
+app.get('/api/cad-ai/jobs/:id/source.pdf', async (req, res) => {
+  try {
+    const file = await DataService.getCadAiSourceFile(req.params.id);
+    if (!file || !file.buffer) return res.status(404).send('PDF source not found');
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(file.fileName || 'drawing.pdf')}"`);
+    res.send(file.buffer);
+  } catch (err) {
+    res.status(500).send('ERROR: ' + err.message);
+  }
+});
+
+// Serve Latest Queued Job Original PDF for AutoCAD AI_DRAW / AI_LIVE Native PDFIMPORT
+app.get('/api/cad-ai/live/latest.pdf', async (req, res) => {
+  try {
+    const job = await DataService.getLatestLiveCadJob();
+    if (!job || !job.hasPdf) return res.status(404).send('No PDF source for latest job');
+    const file = await DataService.getCadAiSourceFile(job.id);
+    if (!file || !file.buffer) return res.status(404).send('PDF file missing');
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="ai_cad_${job.id}.pdf"`);
+    res.send(file.buffer);
+  } catch (err) {
+    res.status(500).send('ERROR: ' + err.message);
+  }
+});
+
 // Live Sync Status for AutoCAD AI_LIVE polling
+// Format: jobId|livePushId|title|status|hasPdf|scaleNum|pdfPage
 app.get('/api/cad-ai/live/status.txt', async (req, res) => {
   try {
     const job = await DataService.getLatestLiveCadJob();
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     if (!job) {
-      return res.send('NONE|0|ยังไม่มีคิวงาน CAD');
+      return res.send('NONE|0|No Job|none|0|100|1');
     }
-    res.send(`${job.id}|${job.livePushId || job.updatedAt || '1'}|${job.title || 'CAD Job'}|${job.status || 'queued'}`);
+    const scaleNum = parseInt(String(job.scale || '1:100').split(':')[1], 10) || 100;
+    const safeTitle = String(job.title || 'CAD Job').replace(/\|/g, '-').replace(/[\r\n]/g, ' ');
+    res.send(`${job.id}|${job.livePushId || job.updatedAt || '1'}|${safeTitle}|${job.status || 'queued'}|${job.hasPdf ? '1' : '0'}|${scaleNum}|${job.pdfPage || 1}`);
   } catch (err) {
-    res.status(500).send('ERROR|0|Server error');
+    res.status(500).send('ERROR|0|Server error|error|0|100|1');
   }
 });
 

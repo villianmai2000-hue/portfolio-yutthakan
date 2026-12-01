@@ -111,6 +111,7 @@ export const api = {
   getCadAiDxfUrl: (id) => `${BASE_URL}/cad-ai/jobs/${id}/export.dxf`,
   getCadAiLspUrl: (id) => `${BASE_URL}/cad-ai/jobs/${id}/export.lsp`,
   getCadAiScrUrl: (id) => `${BASE_URL}/cad-ai/jobs/${id}/export.scr`,
+  getCadAiPdfUrl: (id) => `${BASE_URL}/cad-ai/jobs/${id}/source.pdf`,
 
   // System Status & Backup
   getStatus: () => request('/status'),
