@@ -823,12 +823,158 @@
   (princ)
 )
 
+;;; =========================================================================
+;;; 11. ระบบ AI เขียนแบบ AutoCAD สด (PDF / รูปภาพ -> วาดสดเข้า AutoCAD 2022)
+;;; คำสั่ง: AI_DRAW (วาดสดทันที), AI_LIVE (โหมดรอรับคำสั่งวาดสดเรียลไทม์), AI_CAD_WEB
+;;; =========================================================================
+(defun ai-cad-http-get (url / http res)
+  (setq res "")
+  (setq http (vlax-create-object "MSXML2.ServerXMLHTTP.6.0"))
+  (if (null http) (setq http (vlax-create-object "WinHttp.WinHttpRequest.5.1")))
+  (if http
+    (progn
+      (vl-catch-all-apply
+        (function (lambda ()
+          (vlax-invoke-method http 'open "GET" url vlax-false)
+          (vlax-invoke-method http 'setRequestHeader "Cache-Control" "no-cache")
+          (vlax-invoke-method http 'send)
+          (setq res (vlax-get-property http 'responseText))
+        ))
+      )
+      (vlax-release-object http)
+    )
+  )
+  (if (null res) "" res)
+)
+
+(defun ai-cad-http-post-empty (url / http)
+  (setq http (vlax-create-object "MSXML2.ServerXMLHTTP.6.0"))
+  (if (null http) (setq http (vlax-create-object "WinHttp.WinHttpRequest.5.1")))
+  (if http
+    (progn
+      (vl-catch-all-apply
+        (function (lambda ()
+          (vlax-invoke-method http 'open "POST" url vlax-false)
+          (vlax-invoke-method http 'setRequestHeader "Content-Type" "application/json")
+          (vlax-invoke-method http 'send "{}")
+        ))
+      )
+      (vlax-release-object http)
+    )
+  )
+)
+
+(defun ai-cad-exec-latest (basePt / statusRaw parts jobId pushId jobTitle lspCode tmpFile f)
+  (setq statusRaw (ai-cad-http-get "https://portfolio-yutthakan.onrender.com/api/cad-ai/live/status.txt"))
+  (setq parts (rebar-str-split "|" (vl-string-trim " \t\r\n" statusRaw)))
+  (setq jobId (if (>= (length parts) 1) (nth 0 parts) "NONE"))
+  (setq pushId (if (>= (length parts) 2) (nth 1 parts) "0"))
+  (setq jobTitle (if (>= (length parts) 3) (nth 2 parts) "CAD AI Job"))
+
+  (if (or (= jobId "") (= jobId "NONE") (= jobId "ERROR"))
+    (progn
+      (princ "\n[AI CAD] ยังไม่มีแบบในคิวบนเว็บ กรุณาอัปโหลด PDF/รูปภาพ ในแท็บ 'AI เขียนแบบ AutoCAD สด' ก่อน")
+      nil
+    )
+    (progn
+      (princ (strcat "\n[AI CAD] กำลังดาวน์โหลดแบบ: " jobTitle " ..."))
+      (setq *ai-cad-base-pt* basePt)
+      (setq lspCode (ai-cad-http-get "https://portfolio-yutthakan.onrender.com/api/cad-ai/live/latest.lsp?auto=1"))
+      (if (and lspCode (> (strlen lspCode) 20))
+        (progn
+          (setq tmpFile (strcat (getenv "TEMP") "\\ai_cad_live_job.lsp"))
+          (setq f (open tmpFile "w"))
+          (if f
+            (progn
+              (write-line lspCode f)
+              (close f)
+              (load tmpFile)
+              (ai-cad-http-post-empty (strcat "https://portfolio-yutthakan.onrender.com/api/cad-ai/jobs/" jobId "/mark-drawn"))
+              (setq *ai-cad-last-push* (strcat jobId "|" pushId))
+              T
+            )
+            (progn
+              (princ "\n[AI CAD] ไม่สามารถสร้างไฟล์ชั่วคราวใน TEMP ได้")
+              nil
+            )
+          )
+        )
+        (progn
+          (princ "\n[AI CAD] ดึงข้อมูลสคริปต์ไม่สำเร็จ กรุณาตรวจสอบอินเทอร์เน็ต")
+          nil
+        )
+      )
+    )
+  )
+)
+
+;;; คำสั่ง AI_DRAW / CAD_AI: ดึงแบบล่าสุดจากเว็บ/AI มาวาดสดลงใน AutoCAD ทันที
+(defun c:AI_DRAW (/ pt)
+  (princ "\n=======================================================")
+  (princ "\n  [AI CAD] ดึงแบบจาก PDF/รูปภาพ มาเขียนสดใน AutoCAD 2022")
+  (princ "\n=======================================================")
+  (setq pt (getpoint "\nคลิกจุดวางแบบใน AutoCAD (หรือกด Enter เพื่อวางที่ 0,0): "))
+  (if (null pt) (setq pt (list 0.0 0.0 0.0)))
+  (ai-cad-exec-latest pt)
+  (princ)
+)
+(defun c:CAD_AI () (c:AI_DRAW))
+
+;;; คำสั่ง AI_LIVE: เปิดโหมดรอรับคำสั่งวาดสดอัตโนมัติแบบ Real-Time จากหน้าเว็บ / แชท AI
+(defun c:AI_LIVE (/ pt loopCount statusRaw parts jobId pushId jobTitle jobStatus key offsetX)
+  (princ "\n=======================================================")
+  (princ "\n  [AI CAD LIVE MODE] เชื่อมต่อรอรับคำสั่งเขียนสด Real-Time!")
+  (princ "\n  - กดส่งแบบจากหน้าเว็บ หรือส่ง PDF/รูปในแชท AI -> วาดสดทันที")
+  (princ "\n  - กดปุ่ม ESC เพื่อออกจากโหมดรอรับสดได้ตลอดเวลา")
+  (princ "\n=======================================================")
+  (setq pt (getpoint "\nคลิกจุดเริ่มต้นวางแบบ (หรือกด Enter เพื่อเริ่มที่ 0,0): "))
+  (if (null pt) (setq pt (list 0.0 0.0 0.0)))
+  (setq offsetX 0.0)
+  (setq loopCount 0)
+  (princ "\n[AI LIVE] กำลังเฝ้าดูคิวงานจากเซิร์ฟเวอร์ (อัปเดตทุก 2 วินาที | กด ESC เพื่อหยุด)...")
+
+  (while (< loopCount 180)
+    (setq statusRaw (ai-cad-http-get "https://portfolio-yutthakan.onrender.com/api/cad-ai/live/status.txt"))
+    (setq parts (rebar-str-split "|" (vl-string-trim " \t\r\n" statusRaw)))
+    (setq jobId (if (>= (length parts) 1) (nth 0 parts) "NONE"))
+    (setq pushId (if (>= (length parts) 2) (nth 1 parts) "0"))
+    (setq jobTitle (if (>= (length parts) 3) (nth 2 parts) ""))
+    (setq jobStatus (if (>= (length parts) 4) (nth 3 parts) ""))
+    (setq key (strcat jobId "|" pushId))
+
+    (if (and (/= jobId "") (/= jobId "NONE") (/= jobId "ERROR") (= jobStatus "queued") (/= key *ai-cad-last-push*))
+      (progn
+        (princ (strcat "\n\n>>> [AI LIVE] พบคำสั่งเขียนแบบใหม่: " jobTitle " -> เริ่มวาดสดทันที!"))
+        (ai-cad-exec-latest (list (+ (car pt) offsetX) (cadr pt) 0.0))
+        (setq offsetX (+ offsetX 15000.0))
+        (princ "\n[AI LIVE] รอรับแบบถัดไป... (กด ESC เพื่อหยุด)")
+      )
+    )
+    (command "._DELAY" 2000)
+    (setq loopCount (1+ loopCount))
+  )
+  (princ "\n[AI LIVE] สิ้นสุดรอบการรอรับสด (พิมพ์ AI_LIVE เพื่อเชื่อมต่อใหม่ได้ตลอดเวลา)\n")
+  (princ)
+)
+
+;;; คำสั่งเปิดหน้าเว็บแท็บ AI เขียนแบบ AutoCAD สด
+(defun c:AI_CAD_WEB ()
+  (command "_.BROWSER" "https://portfolio-yutthakan.onrender.com/#admin-cad_ai")
+  (princ)
+)
+
 ;;; คำสั่งช่วยเหลือ
 (defun c:REBAR_HELP ()
   (princ "\n=======================================================")
-  (princ "\n   คำสั่งใช้งาน Yutthakan Structural Material Sync v5.5")
+  (princ "\n   คำสั่งใช้งาน Yutthakan Structural & AI CAD Sync v7.0")
   (princ "\n=======================================================")
-  (princ "\n  REBAR_SYNC    : ถอดเหล็กเส้น 5 ขั้นตอน (ล็อคตามเบอร์ NO หมวดและชิ้นส่วน)")
+  (princ "\n  [หมวด AI เขียนแบบสดจาก PDF/รูปภาพ]")
+  (princ "\n  AI_DRAW       : ดึงแบบ CAD ล่าสุดจากเว็บ/AI มาวาดสดใน AutoCAD ทันที")
+  (princ "\n  AI_LIVE       : เปิดโหมดรอรับคำสั่งวาดสดอัตโนมัติ (Real-Time Live Watch)")
+  (princ "\n  AI_CAD_WEB    : เปิดหน้าเว็บแท็บ 'AI เขียนแบบ AutoCAD สด'")
+  (princ "\n  -----------------------------------------------------")
+  (princ "\n  [หมวดถอดวัสดุ & เหล็กเส้น BBS]")
+  (princ "\n  REBAR_SYNC    : ถอดเหล็กเส้น 5 ขั้นตอน (ล็อคชื่อกลุ่มตรงกับเว็บ)")
   (princ "\n  SYNC_REBAR    : เรียกคำสั่งถอดเหล็กเส้นแบบด่วน")
   (princ "\n  SYNC_CONCRETE : คิดปริมาณปูนคอนกรีต คิว m³ พร้อมเผื่อเท Slump Loss")
   (princ "\n  SYNC_BEAM     : ถอดเหล็กบีม H-Beam / I-Beam / WF")
@@ -851,8 +997,9 @@
 
 ;;; ข้อความแสดงเมื่อโหลดปลั๊กอินสำเร็จ
 (princ "\n=======================================================")
-(princ "\n[สำเร็จ] โหลดปลั๊กอิน Yutthakan Rebar & Structural Sync v5.5 เรียบร้อย!")
-(princ "\nพิมพ์ REBAR_SYNC เพื่อเริ่มถอดเหล็กเส้น 5 ขั้นตอน (ล็อคเบอร์ NO)")
-(princ "\nพิมพ์ SYNC_MENU เพื่อดูเมนูคำสั่งแยกตามหมวดวัสดุทั้งหมด")
+(princ "\n[สำเร็จ] โหลดปลั๊กอิน Yutthakan Rebar & AI CAD Live Sync v7.0 เรียบร้อย!")
+(princ "\n  - พิมพ์ AI_DRAW  : ดึงแบบ PDF/รูปภาพจากเว็บมาวาดสดใน AutoCAD ทันที")
+(princ "\n  - พิมพ์ AI_LIVE  : เปิดโหมดรอรับคำสั่งวาดสด Real-Time จากเว็บและแชท AI")
+(princ "\n  - พิมพ์ REBAR_SYNC หรือ SYNC_MENU : ถอดเหล็กเส้น & วัสดุโครงสร้าง")
 (princ "\n=======================================================\n")
 (princ)

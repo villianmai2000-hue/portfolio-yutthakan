@@ -8,8 +8,9 @@ import {
   Navigation, Calendar, Clock, Ruler, ClipboardList, CheckCheck,
   Tag, Settings as SettingsIcon, ShieldAlert, FolderPlus, Bell,
   FileSpreadsheet, PhoneCall, ZoomIn, Boxes, Wrench, Send,
-  Recycle, CheckSquare, History, Archive
+  Recycle, CheckSquare, History, Archive, Compass
 } from 'lucide-react';
+import CadAiStudio from './CadAiStudio.jsx';
 import { api } from '../utils/api.js';
 import { compressUltraCompact, formatBytes } from '../utils/compressor.js';
 import { 
@@ -1210,6 +1211,19 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
             }`}
           >
             <Boxes className="w-4 h-4 text-amber-500" /> ถอดเหล็กเส้น & คลังเศษ ({rebarItems.length})
+          </button>
+
+          {/* AI AutoCAD Live Drawing Studio Tab */}
+          <button
+            onClick={() => setActiveTab('cad_ai')}
+            className={`px-3 py-2 rounded-xl flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+              activeTab === 'cad_ai'
+                ? 'bg-gradient-to-r from-indigo-600 to-emerald-600 text-white shadow-sm font-bold'
+                : 'text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-950/50 font-bold border border-indigo-200/70 dark:border-indigo-800/50'
+            }`}
+          >
+            <Compass className="w-4 h-4" /> AI เขียนแบบ AutoCAD สด
+            <span className="px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[9px] font-black">LIVE</span>
           </button>
 
           <button
@@ -2864,6 +2878,13 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                 </div>
               </div>
             </div>
+          )}
+
+          {/* ========================================================
+              TAB: AI AUTOCAD LIVE DRAWING STUDIO (PDF/Image -> CAD)
+             ======================================================== */}
+          {activeTab === 'cad_ai' && (
+            <CadAiStudio showFeedback={showFeedback} />
           )}
 
           {/* ========================================================

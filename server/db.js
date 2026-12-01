@@ -1543,6 +1543,93 @@ export const DataService = {
     };
   },
 
+  // --- AI AutoCAD Live Drawing Jobs (PDF/Image -> AutoCAD 2022 Live) ---
+  async getCadAiJobs() {
+    const database = await connectDB();
+    if (database) {
+      return await database.collection('cad_ai_jobs').find({}).sort({ updatedAt: -1, createdAt: -1 }).limit(50).toArray();
+    }
+    return readLocalJson('cad_ai_jobs', []);
+  },
+
+  async getCadAiJobById(id) {
+    const database = await connectDB();
+    if (database) {
+      return await database.collection('cad_ai_jobs').findOne({ id });
+    }
+    const jobs = readLocalJson('cad_ai_jobs', []);
+    return jobs.find(j => j.id === id) || null;
+  },
+
+  async getLatestLiveCadJob() {
+    const jobs = await this.getCadAiJobs();
+    if (!jobs || jobs.length === 0) return null;
+    const queued = jobs.find(j => j.status === 'queued');
+    return queued || jobs[0];
+  },
+
+  async createCadAiJob(jobData) {
+    const now = new Date().toISOString();
+    const newJob = {
+      id: jobData.id || `cad-${Date.now()}`,
+      title: jobData.title || 'แบบ CAD 2D ใหม่',
+      summary: jobData.summary || '',
+      category: jobData.category || 'auto',
+      scale: jobData.scale || '1:50',
+      units: jobData.units || 'mm',
+      engine: jobData.engine || 'parametric-ai',
+      instructions: jobData.instructions || '',
+      sourceFileName: jobData.sourceFileName || '',
+      sourceFileType: jobData.sourceFileType || '',
+      sourcePreview: jobData.sourcePreview || '',
+      layers: jobData.layers || [],
+      entities: jobData.entities || [],
+      status: jobData.status || 'queued', // queued | ready | drawn
+      livePushId: Date.now(),
+      createdAt: now,
+      updatedAt: now
+    };
+    const database = await connectDB();
+    if (database) {
+      await database.collection('cad_ai_jobs').insertOne(newJob);
+      return newJob;
+    }
+    const jobs = readLocalJson('cad_ai_jobs', []);
+    jobs.unshift(newJob);
+    writeLocalJson('cad_ai_jobs', jobs.slice(0, 50));
+    return newJob;
+  },
+
+  async updateCadAiJob(id, updates) {
+    const { _id, ...safeUpdates } = updates;
+    const now = new Date().toISOString();
+    const payload = { ...safeUpdates, updatedAt: now };
+    const database = await connectDB();
+    if (database) {
+      await database.collection('cad_ai_jobs').updateOne({ id }, { $set: payload });
+      return await database.collection('cad_ai_jobs').findOne({ id });
+    }
+    const jobs = readLocalJson('cad_ai_jobs', []);
+    const idx = jobs.findIndex(j => j.id === id);
+    if (idx !== -1) {
+      jobs[idx] = { ...jobs[idx], ...payload };
+      writeLocalJson('cad_ai_jobs', jobs);
+      return jobs[idx];
+    }
+    return null;
+  },
+
+  async deleteCadAiJob(id) {
+    const database = await connectDB();
+    if (database) {
+      await database.collection('cad_ai_jobs').deleteOne({ id });
+      return true;
+    }
+    const jobs = readLocalJson('cad_ai_jobs', []);
+    writeLocalJson('cad_ai_jobs', jobs.filter(j => j.id !== id));
+    return true;
+  },
+
   // --- Storage / DB Status ---
   async getDBStatus() {
     const database = await connectDB();

@@ -101,6 +101,17 @@ export const api = {
   uploadFile: (data) => request('/upload', { method: 'POST', body: JSON.stringify(data) }),
   uploadFilePublic: (data) => request('/upload-public', { method: 'POST', body: JSON.stringify(data) }),
 
+  // AI AutoCAD Live Drawing Studio (PDF/Image -> AutoCAD 2022 Live)
+  getCadAiJobs: () => request('/cad-ai/jobs'),
+  analyzeCadAi: (payload) => request('/cad-ai/analyze', { method: 'POST', body: JSON.stringify(payload) }),
+  createCadAiJob: (payload) => request('/cad-ai/jobs', { method: 'POST', body: JSON.stringify(payload) }),
+  pushCadAiLive: (id) => request(`/cad-ai/jobs/${id}/push-live`, { method: 'POST' }),
+  markCadAiDrawn: (id) => request(`/cad-ai/jobs/${id}/mark-drawn`, { method: 'POST' }),
+  deleteCadAiJob: (id) => request(`/cad-ai/jobs/${id}`, { method: 'DELETE' }),
+  getCadAiDxfUrl: (id) => `${BASE_URL}/cad-ai/jobs/${id}/export.dxf`,
+  getCadAiLspUrl: (id) => `${BASE_URL}/cad-ai/jobs/${id}/export.lsp`,
+  getCadAiScrUrl: (id) => `${BASE_URL}/cad-ai/jobs/${id}/export.scr`,
+
   // System Status & Backup
   getStatus: () => request('/status'),
   getSystemStatus: () => request('/status'),

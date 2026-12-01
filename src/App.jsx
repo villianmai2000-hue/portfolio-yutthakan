@@ -128,6 +128,15 @@ export default function App() {
     handleScrollToContact();
   };
 
+  const handleOpenCadAi = () => {
+    setAdminInitialTab('cad_ai');
+    if (currentUser) {
+      setIsAdminOpen(true);
+    } else {
+      setIsLoginOpen(true);
+    }
+  };
+
   const unreadHireCount = messages.filter(m => m.status === 'unread').length;
   const footerTitle = profile?.name || 'ยุทธการ คำกลอน';
 
@@ -142,6 +151,7 @@ export default function App() {
         profile={profile}
         unreadHireCount={unreadHireCount}
         onOpenLogin={() => setIsLoginOpen(true)}
+        onOpenCadAi={handleOpenCadAi}
         onOpenAdmin={(tab) => {
           setAdminInitialTab(tab || 'projects');
           setIsAdminOpen(true);
@@ -159,6 +169,7 @@ export default function App() {
           onScrollToContact={handleScrollToContact}
           onScrollToPortfolio={handleScrollToPortfolio}
           onScrollToSiteLogs={handleScrollToSiteLogs}
+          onOpenCadAi={handleOpenCadAi}
         />
 
         {/* Portfolio Showcase Grid with Dynamic Categories */}

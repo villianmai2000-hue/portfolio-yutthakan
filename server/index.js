@@ -5,6 +5,16 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { DataService, connectDB, DEFAULT_OWNER } from './db.js';
+import {
+  DEFAULT_CAD_LAYERS,
+  extractVectorsFromPdfBase64,
+  analyzeWithGeminiVision,
+  generateParametricCad,
+  sanitizeCadDrawing,
+  generateDxf,
+  generateAutoLisp,
+  generateAutoCadScript
+} from './cadAiEngine.js';
 import { loginHandler, requestOtpHandler, verifyOtpAndResetHandler, requireAdmin } from './auth.js';
 import jwt from 'jsonwebtoken';
 import { createRequire } from 'module';
@@ -888,6 +898,256 @@ app.get('/api/backup', requireAdmin, async (req, res) => {
     res.send(JSON.stringify(backupData, null, 2));
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// =========================================================================
+// AI AutoCAD Live Drawing Studio Endpoints (PDF / Image -> AutoCAD 2022 Live)
+// =========================================================================
+app.get('/api/cad-ai/jobs', async (req, res) => {
+  try {
+    const jobs = await DataService.getCadAiJobs();
+    res.json({
+      jobs,
+      hasServerGeminiKey: Boolean(process.env.GEMINI_API_KEY)
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/cad-ai/analyze', async (req, res) => {
+  try {
+    const {
+      title = '',
+      drawingType = 'auto',
+      scale = '1:50',
+      instructions = '',
+      fileName = '',
+      fileType = '',
+      fileData = '',
+      sourcePreview = '',
+      clientTracedEntities = null,
+      apiKey = ''
+    } = req.body || {};
+
+    const scaleNum = parseInt(String(scale).split(':')[1], 10) || 100;
+    let cadResult = null;
+    let usedEngine = 'parametric-ai';
+    let engineNote = '';
+
+    // 1. If Gemini API key is available AND user wants AI vision (not forced pdf_vector / image_trace)
+    const effectiveKey = (apiKey || process.env.GEMINI_API_KEY || '').trim();
+    if (effectiveKey && drawingType !== 'pdf_vector' && drawingType !== 'image_trace') {
+      const geminiRes = await analyzeWithGeminiVision({
+        base64Data: fileData,
+        mimeType: fileType || (fileName.toLowerCase().endsWith('.pdf') ? 'application/pdf' : 'image/png'),
+        prompt: instructions || title,
+        drawingType,
+        scale,
+        apiKey: effectiveKey
+      });
+      if (geminiRes.success && geminiRes.data) {
+        cadResult = geminiRes.data;
+        usedEngine = `gemini-vision (${geminiRes.model})`;
+        engineNote = 'วิเคราะห์แบบจากไฟล์ด้วย Gemini Vision AI สำเร็จ';
+      } else {
+        engineNote = `Gemini fallback: ${geminiRes.error}`;
+      }
+    }
+
+    // 2. Native Vector PDF extraction if a PDF file was uploaded and no Gemini result yet
+    const isPdf = fileType === 'application/pdf' || fileName.toLowerCase().endsWith('.pdf');
+    if (!cadResult && isPdf && fileData) {
+      const pdfVec = extractVectorsFromPdfBase64(fileData, scaleNum);
+      if (pdfVec.success && pdfVec.entities.length > 0) {
+        cadResult = sanitizeCadDrawing({
+          title: title || `แปลงเวกเตอร์จาก ${fileName || 'PDF'}`,
+          summary: pdfVec.message,
+          scale,
+          units: 'mm',
+          layers: DEFAULT_CAD_LAYERS,
+          entities: pdfVec.entities
+        }, scale);
+        usedEngine = 'pdf-vector';
+        engineNote = pdfVec.message;
+      }
+    }
+
+    // 3. Client-side Image Edge Tracer fallback (if user uploaded an image and traced lines in browser)
+    if (!cadResult && Array.isArray(clientTracedEntities) && clientTracedEntities.length > 0) {
+      cadResult = sanitizeCadDrawing({
+        title: title || `แกะเส้น CAD จากรูป ${fileName || 'Image'}`,
+        summary: `แกะเส้นขอบโครงสร้างจากรูปภาพอัตโนมัติจำนวน ${clientTracedEntities.length} เส้น (สเกล ${scale})`,
+        scale,
+        units: 'mm',
+        layers: DEFAULT_CAD_LAYERS,
+        entities: clientTracedEntities
+      }, scale);
+      usedEngine = 'image-trace';
+      engineNote = `แกะเส้นจากรูปภาพอัตโนมัติ ${clientTracedEntities.length} เส้น`;
+    }
+
+    // 4. Smart Parametric Structural / Architectural CAD Generator
+    if (!cadResult) {
+      cadResult = generateParametricCad({
+        drawingType,
+        prompt: instructions || title,
+        title,
+        scale
+      });
+      usedEngine = 'parametric-ai';
+      if (!engineNote) {
+        engineNote = 'สร้างแบบมาตรฐานโครงสร้าง/สถาปัตย์อัตโนมัติจากคำสั่ง';
+      }
+    }
+
+    const savedJob = await DataService.createCadAiJob({
+      title: title || cadResult.title,
+      summary: cadResult.summary || engineNote,
+      category: drawingType,
+      scale: cadResult.scale || scale,
+      units: cadResult.units || 'mm',
+      engine: usedEngine,
+      instructions,
+      sourceFileName: fileName,
+      sourceFileType: fileType,
+      sourcePreview: sourcePreview && sourcePreview.length < 300000 ? sourcePreview : '',
+      layers: cadResult.layers,
+      entities: cadResult.entities,
+      status: 'queued'
+    });
+
+    res.json({ success: true, job: savedJob, note: engineNote });
+  } catch (err) {
+    console.error('CAD AI analyze error:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Direct CAD Job creation (also allows Antigravity AI Chat to push live CAD drawings directly)
+app.post('/api/cad-ai/jobs', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const sanitized = sanitizeCadDrawing(body, body.scale || '1:50');
+    const savedJob = await DataService.createCadAiJob({
+      ...body,
+      ...sanitized,
+      engine: body.engine || 'antigravity-live',
+      status: 'queued'
+    });
+    res.json({ success: true, job: savedJob });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Push existing job to top of Live AutoCAD queue
+app.post('/api/cad-ai/jobs/:id/push-live', async (req, res) => {
+  try {
+    const updated = await DataService.updateCadAiJob(req.params.id, {
+      status: 'queued',
+      livePushId: Date.now()
+    });
+    if (!updated) return res.status(404).json({ error: 'ไม่พบงาน CAD นี้' });
+    res.json({ success: true, job: updated });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Mark job as drawn (called by AutoCAD plugin after finishing live drawing)
+app.post('/api/cad-ai/jobs/:id/mark-drawn', async (req, res) => {
+  try {
+    const updated = await DataService.updateCadAiJob(req.params.id, {
+      status: 'drawn',
+      drawnAt: new Date().toISOString()
+    });
+    res.json({ success: true, job: updated });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.delete('/api/cad-ai/jobs/:id', async (req, res) => {
+  try {
+    await DataService.deleteCadAiJob(req.params.id);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Export DXF
+app.get('/api/cad-ai/jobs/:id/export.dxf', async (req, res) => {
+  try {
+    const job = await DataService.getCadAiJobById(req.params.id);
+    if (!job) return res.status(404).send('Not found');
+    const dxf = generateDxf(job);
+    res.setHeader('Content-Type', 'application/dxf; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="cad_${job.id}.dxf"`);
+    res.send(dxf);
+  } catch (err) {
+    res.status(500).send('ERROR: ' + err.message);
+  }
+});
+
+// Export AutoLISP (.lsp)
+app.get('/api/cad-ai/jobs/:id/export.lsp', async (req, res) => {
+  try {
+    const job = await DataService.getCadAiJobById(req.params.id);
+    if (!job) return res.status(404).send('; Not found');
+    const autoExec = req.query.auto === '1';
+    const lsp = generateAutoLisp(job, { autoExecute: autoExec });
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="cad_${job.id}.lsp"`);
+    res.send(lsp);
+  } catch (err) {
+    res.status(500).send('; ERROR: ' + err.message);
+  }
+});
+
+// Export AutoCAD Script (.scr)
+app.get('/api/cad-ai/jobs/:id/export.scr', async (req, res) => {
+  try {
+    const job = await DataService.getCadAiJobById(req.params.id);
+    if (!job) return res.status(404).send('; Not found');
+    const scr = generateAutoCadScript(job);
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="cad_${job.id}.scr"`);
+    res.send(scr);
+  } catch (err) {
+    res.status(500).send('; ERROR: ' + err.message);
+  }
+});
+
+// Live Sync Status for AutoCAD AI_LIVE polling
+app.get('/api/cad-ai/live/status.txt', async (req, res) => {
+  try {
+    const job = await DataService.getLatestLiveCadJob();
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    if (!job) {
+      return res.send('NONE|0|ยังไม่มีคิวงาน CAD');
+    }
+    res.send(`${job.id}|${job.livePushId || job.updatedAt || '1'}|${job.title || 'CAD Job'}|${job.status || 'queued'}`);
+  } catch (err) {
+    res.status(500).send('ERROR|0|Server error');
+  }
+});
+
+// Live Latest AutoLISP payload for AutoCAD AI_DRAW / AI_LIVE
+app.get('/api/cad-ai/live/latest.lsp', async (req, res) => {
+  try {
+    const job = await DataService.getLatestLiveCadJob();
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    if (!job) {
+      return res.send('(princ "\\n[AI CAD] ยังไม่มีงานในคิวบนหน้าเว็บ กรุณาอัปโหลด PDF/รูปภาพในแท็บ AI เขียนแบบ AutoCAD ก่อน\\n")(princ)');
+    }
+    const autoExec = req.query.auto === '1';
+    const lsp = generateAutoLisp(job, { autoExecute: autoExec });
+    res.send(lsp);
+  } catch (err) {
+    res.status(500).send(`(princ "\\n[AI CAD Error] ${err.message}\\n")(princ)`);
   }
 });
 
