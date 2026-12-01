@@ -261,7 +261,7 @@ export default function CadAiStudio({ showFeedback }) {
 
       if (res.job) {
         setSelectedJob(res.job);
-        setViewMode('cad');
+        setViewMode(res.job.hasPdf && (!res.job.entities || res.job.entities.length === 0) ? 'pdf' : 'cad');
         setZoom(1);
         setHiddenLayers({});
         await loadJobs(true);
@@ -989,9 +989,9 @@ export default function CadAiStudio({ showFeedback }) {
 
           <div className="space-y-2.5 text-xs text-slate-600 dark:text-slate-300">
             <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/50 border border-slate-200 dark:border-slate-700/70">
-              <div className="font-bold text-slate-900 dark:text-white mb-1">1. โหลดปลั๊กอิน v7.0 เข้า AutoCAD ครั้งเดียว</div>
+              <div className="font-bold text-slate-900 dark:text-white mb-1">1. โหลดปลั๊กอิน v7.5 เข้า AutoCAD ครั้งเดียว</div>
               <p className="text-[11px]">
-                กดปุ่มสีแดง <b>"โหลดปลั๊กอิน AutoCAD v7.0 (.lsp)"</b> ด้านบน แล้วใน AutoCAD พิมพ์ <code className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 font-mono font-bold">APPLOAD</code> เลือกไฟล์ <code className="font-mono">rebar_sync.lsp</code> กด Load
+                กดปุ่มสีแดง <b>"โหลดปลั๊กอิน AutoCAD v7.5 (.lsp)"</b> ด้านบน แล้วใน AutoCAD พิมพ์ <code className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 font-mono font-bold">APPLOAD</code> เลือกไฟล์ <code className="font-mono">rebar_sync.lsp</code> กด Load
               </p>
             </div>
 

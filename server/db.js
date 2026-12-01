@@ -1547,9 +1547,9 @@ export const DataService = {
   async getCadAiJobs() {
     const database = await connectDB();
     if (database) {
-      return await database.collection('cad_ai_jobs').find({}).sort({ updatedAt: -1, createdAt: -1 }).limit(50).toArray();
+      return await database.collection('cad_ai_jobs').find({}).sort({ updatedAt: -1, createdAt: -1 }).limit(20).toArray();
     }
-    return readLocalJson('cad_ai_jobs', []);
+    return readLocalJson('cad_ai_jobs', []).slice(0, 20);
   },
 
   async getCadAiJobById(id) {

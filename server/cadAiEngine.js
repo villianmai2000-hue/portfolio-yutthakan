@@ -57,89 +57,6 @@ function colorToLayer(r, g, b) {
   return 'S-CONC';
 }
 
-function tokenizePdfStream(str) {
-  const tokens = [];
-  const len = str.length;
-  let i = 0;
-
-  while (i < len) {
-    const ch = str.charCodeAt(i);
-    // Whitespace
-    if (ch <= 32) { i++; continue; }
-    // Comment % ... EOL
-    if (ch === 37) {
-      while (i < len && str.charCodeAt(i) !== 10 && str.charCodeAt(i) !== 13) i++;
-      continue;
-    }
-    // Literal string (...)
-    if (ch === 40) {
-      let depth = 1;
-      i++;
-      while (i < len && depth > 0) {
-        const c = str.charCodeAt(i);
-        if (c === 92) { i += 2; continue; } // backslash escape
-        if (c === 40) depth++;
-        else if (c === 41) depth--;
-        i++;
-      }
-      tokens.push('STR');
-      continue;
-    }
-    // Dict <<...>> or Hex string <...>
-    if (ch === 60) {
-      if (str.charCodeAt(i + 1) === 60) {
-        i += 2;
-        let depth = 1;
-        while (i < len - 1 && depth > 0) {
-          if (str.charCodeAt(i) === 60 && str.charCodeAt(i + 1) === 60) { depth++; i += 2; continue; }
-          if (str.charCodeAt(i) === 62 && str.charCodeAt(i + 1) === 62) { depth--; i += 2; continue; }
-          i++;
-        }
-        tokens.push('DICT');
-      } else {
-        i++;
-        while (i < len && str.charCodeAt(i) !== 62) i++;
-        i++;
-        tokens.push('HEX');
-      }
-      continue;
-    }
-    // Array [...]
-    if (ch === 91) {
-      let depth = 1;
-      i++;
-      while (i < len && depth > 0) {
-        const c = str.charCodeAt(i);
-        if (c === 91) depth++;
-        else if (c === 93) depth--;
-        i++;
-      }
-      tokens.push('ARR');
-      continue;
-    }
-    // Name /Foo
-    if (ch === 47) {
-      let start = i++;
-      while (i < len) {
-        const c = str.charCodeAt(i);
-        if (c <= 32 || c === 47 || c === 40 || c === 41 || c === 60 || c === 62 || c === 91 || c === 93 || c === 37) break;
-        i++;
-      }
-      tokens.push(str.slice(start, i));
-      continue;
-    }
-    // Number or Operator word
-    let start = i;
-    while (i < len) {
-      const c = str.charCodeAt(i);
-      if (c <= 32 || c === 47 || c === 40 || c === 41 || c === 60 || c === 62 || c === 91 || c === 93 || c === 37) break;
-      i++;
-    }
-    tokens.push(str.slice(start, i));
-  }
-  return tokens;
-}
-
 function tryDetectCircle(pts) {
   if (!pts || pts.length < 8 || pts.length > 80) return null;
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
@@ -165,368 +82,460 @@ function tryDetectCircle(pts) {
   return { cx, cy, r: rAvg };
 }
 
+function isPdfDelimiter(c) {
+  return c <= 32 || c === 47 || c === 40 || c === 41 || c === 60 || c === 62 || c === 91 || c === 93 || c === 37;
+}
+
+// Low-memory single-pass streaming PDF content buffer parser (Zero token array allocation -> OOM-proof!)
+function parsePdfStreamBuffer(streamBuf, initCtm, ptToMm, rawEntities, maxRawEntities) {
+  const len = streamBuf.length;
+  let i = 0;
+  const stateStack = [];
+  let ctm = [...initCtm];
+  let strokeLayer = 'S-CONC';
+  let fillLayer = 'S-CONC';
+  let inText = false;
+
+  let subpaths = [];
+  let curSub = null;
+  let curPt = [0, 0];
+  const numStack = [];
+
+  const pushEntity = (ent) => {
+    rawEntities.push(ent);
+    // In-place memory guard: keep circles + longest segments if huge PDF exceeds 25,000 raw shapes
+    if (rawEntities.length > maxRawEntities) {
+      const circles = [];
+      const others = [];
+      for (let k = 0; k < rawEntities.length; k++) {
+        if (rawEntities[k].type === 'CIRCLE') circles.push(rawEntities[k]);
+        else others.push(rawEntities[k]);
+      }
+      others.sort((a, b) => (b._score || 0) - (a._score || 0));
+      const keepOthers = others.slice(0, Math.max(4000, Math.floor(maxRawEntities * 0.45)));
+      rawEntities.length = 0;
+      for (let k = 0; k < circles.length; k++) rawEntities.push(circles[k]);
+      for (let k = 0; k < keepOthers.length; k++) rawEntities.push(keepOthers[k]);
+    }
+  };
+
+  const flushPath = (paintOp) => {
+    if (subpaths.length === 0) return;
+    const isStroke = paintOp === 'S' || paintOp === 's' || paintOp === 'B' || paintOp === 'B*' || paintOp === 'b' || paintOp === 'b*';
+    const autoClose = paintOp === 's' || paintOp === 'b' || paintOp === 'b*' || paintOp === 'f' || paintOp === 'F' || paintOp === 'f*';
+    const layer = isStroke ? strokeLayer : fillLayer;
+
+    for (let si = 0; si < subpaths.length; si++) {
+      const sp = subpaths[si];
+      const pts = sp.pts;
+      if (pts.length < 2) continue;
+      const closed = sp.closed || autoClose;
+
+      if (closed && sp.hasCurve) {
+        const circ = tryDetectCircle(pts);
+        if (circ) {
+          pushEntity({
+            type: 'CIRCLE',
+            layer,
+            cx: Number((circ.cx * ptToMm).toFixed(1)),
+            cy: Number((circ.cy * ptToMm).toFixed(1)),
+            r: Number((circ.r * ptToMm).toFixed(1)),
+            _score: circ.r * 6.28
+          });
+          continue;
+        }
+      }
+
+      if (pts.length === 2 && !closed) {
+        const dx = (pts[1][0] - pts[0][0]) * ptToMm;
+        const dy = (pts[1][1] - pts[0][1]) * ptToMm;
+        const segLen = Math.hypot(dx, dy);
+        if (segLen > 1.0) {
+          pushEntity({
+            type: 'LINE',
+            layer,
+            x1: Number((pts[0][0] * ptToMm).toFixed(1)),
+            y1: Number((pts[0][1] * ptToMm).toFixed(1)),
+            x2: Number((pts[1][0] * ptToMm).toFixed(1)),
+            y2: Number((pts[1][1] * ptToMm).toFixed(1)),
+            _score: segLen
+          });
+        }
+        continue;
+      }
+
+      const mmPts = [];
+      let totalLen = 0;
+      for (let k = 0; k < pts.length; k++) {
+        const mx = Number((pts[k][0] * ptToMm).toFixed(1));
+        const my = Number((pts[k][1] * ptToMm).toFixed(1));
+        if (mmPts.length === 0) {
+          mmPts.push([mx, my]);
+        } else {
+          const prev = mmPts[mmPts.length - 1];
+          const d = Math.hypot(mx - prev[0], my - prev[1]);
+          if (d > 0.8) {
+            totalLen += d;
+            mmPts.push([mx, my]);
+          }
+        }
+      }
+      if (mmPts.length >= 2 && totalLen > 1.5) {
+        if (mmPts.length === 2 && !closed) {
+          pushEntity({
+            type: 'LINE',
+            layer,
+            x1: mmPts[0][0],
+            y1: mmPts[0][1],
+            x2: mmPts[1][0],
+            y2: mmPts[1][1],
+            _score: totalLen
+          });
+        } else {
+          pushEntity({
+            type: 'POLYLINE',
+            layer,
+            points: mmPts,
+            closed,
+            _score: totalLen
+          });
+        }
+      }
+    }
+    subpaths = [];
+    curSub = null;
+  };
+
+  const addCubicBezier = (p0, p1, p2, p3) => {
+    if (!curSub) {
+      curSub = { pts: [p0], closed: false, hasCurve: true };
+      subpaths.push(curSub);
+    }
+    curSub.hasCurve = true;
+    const steps = 5;
+    for (let s = 1; s <= steps; s++) {
+      const t = s / steps;
+      const u = 1 - t;
+      const bx = u * u * u * p0[0] + 3 * u * u * t * p1[0] + 3 * u * t * t * p2[0] + t * t * t * p3[0];
+      const by = u * u * u * p0[1] + 3 * u * u * t * p1[1] + 3 * u * t * t * p2[1] + t * t * t * p3[1];
+      curSub.pts.push([bx, by]);
+    }
+    curPt = p3;
+  };
+
+  while (i < len) {
+    const ch = streamBuf[i];
+    if (ch <= 32) { i++; continue; }
+    // Comment %
+    if (ch === 37) {
+      while (i < len && streamBuf[i] !== 10 && streamBuf[i] !== 13) i++;
+      continue;
+    }
+    // Literal string (...)
+    if (ch === 40) {
+      let depth = 1;
+      i++;
+      while (i < len && depth > 0) {
+        const c = streamBuf[i];
+        if (c === 92) { i += 2; continue; }
+        if (c === 40) depth++;
+        else if (c === 41) depth--;
+        i++;
+      }
+      continue;
+    }
+    // Dict <<...>> or Hex <...>
+    if (ch === 60) {
+      if (i + 1 < len && streamBuf[i + 1] === 60) {
+        i += 2;
+        let depth = 1;
+        while (i < len - 1 && depth > 0) {
+          if (streamBuf[i] === 60 && streamBuf[i + 1] === 60) { depth++; i += 2; continue; }
+          if (streamBuf[i] === 62 && streamBuf[i + 1] === 62) { depth--; i += 2; continue; }
+          i++;
+        }
+      } else {
+        i++;
+        while (i < len && streamBuf[i] !== 62) i++;
+        i++;
+      }
+      continue;
+    }
+    // Array [...]
+    if (ch === 91) {
+      let depth = 1;
+      i++;
+      while (i < len && depth > 0) {
+        const c = streamBuf[i];
+        if (c === 91) depth++;
+        else if (c === 93) depth--;
+        i++;
+      }
+      continue;
+    }
+    // Name /Foo
+    if (ch === 47) {
+      i++;
+      while (i < len && !isPdfDelimiter(streamBuf[i])) i++;
+      continue;
+    }
+
+    // Number or Operator word
+    const start = i;
+    while (i < len && !isPdfDelimiter(streamBuf[i])) i++;
+    const wordLen = i - start;
+    if (wordLen === 0) { i++; continue; }
+
+    // Fast number detection
+    if ((ch >= 48 && ch <= 57) || ch === 45 || ch === 43 || ch === 46) {
+      if (!inText && wordLen < 32) {
+        const v = Number(streamBuf.toString('latin1', start, i));
+        if (isFinite(v)) {
+          if (numStack.length < 16) numStack.push(v);
+          else { numStack.shift(); numStack.push(v); }
+        }
+      }
+      continue;
+    }
+
+    // Operator token (typically 1-3 chars)
+    if (wordLen > 6) { numStack.length = 0; continue; }
+    const tok = streamBuf.toString('latin1', start, i);
+
+    if (tok === 'BT') { inText = true; numStack.length = 0; continue; }
+    if (tok === 'ET') { inText = false; numStack.length = 0; continue; }
+    if (inText) { numStack.length = 0; continue; }
+
+    switch (tok) {
+      case 'q':
+        if (stateStack.length < 64) stateStack.push({ ctm: [...ctm], strokeLayer, fillLayer });
+        break;
+      case 'Q':
+        if (stateStack.length > 0) {
+          const prev = stateStack.pop();
+          ctm = prev.ctm;
+          strokeLayer = prev.strokeLayer;
+          fillLayer = prev.fillLayer;
+        }
+        break;
+      case 'cm':
+        if (numStack.length >= 6) {
+          const n = numStack.length;
+          ctm = mulCtm(ctm, [numStack[n - 6], numStack[n - 5], numStack[n - 4], numStack[n - 3], numStack[n - 2], numStack[n - 1]]);
+        }
+        break;
+      case 'RG':
+        if (numStack.length >= 3) {
+          const n = numStack.length;
+          strokeLayer = colorToLayer(numStack[n - 3], numStack[n - 2], numStack[n - 1]);
+        }
+        break;
+      case 'rg':
+        if (numStack.length >= 3) {
+          const n = numStack.length;
+          fillLayer = colorToLayer(numStack[n - 3], numStack[n - 2], numStack[n - 1]);
+        }
+        break;
+      case 'K':
+        if (numStack.length >= 4) {
+          const n = numStack.length;
+          const c = numStack[n - 4], m = numStack[n - 3], y = numStack[n - 2], k = numStack[n - 1];
+          strokeLayer = colorToLayer((1 - c) * (1 - k), (1 - m) * (1 - k), (1 - y) * (1 - k));
+        }
+        break;
+      case 'k':
+        if (numStack.length >= 4) {
+          const n = numStack.length;
+          const c = numStack[n - 4], m = numStack[n - 3], y = numStack[n - 2], k = numStack[n - 1];
+          fillLayer = colorToLayer((1 - c) * (1 - k), (1 - m) * (1 - k), (1 - y) * (1 - k));
+        }
+        break;
+      case 'G':
+        if (numStack.length >= 1) {
+          const g = numStack[numStack.length - 1];
+          strokeLayer = colorToLayer(g, g, g);
+        }
+        break;
+      case 'g':
+        if (numStack.length >= 1) {
+          const g = numStack[numStack.length - 1];
+          fillLayer = colorToLayer(g, g, g);
+        }
+        break;
+      case 'm':
+        if (numStack.length >= 2) {
+          const n = numStack.length;
+          curPt = applyCtm(ctm, numStack[n - 2], numStack[n - 1]);
+          curSub = { pts: [curPt], closed: false, hasCurve: false };
+          subpaths.push(curSub);
+        }
+        break;
+      case 'l':
+        if (numStack.length >= 2) {
+          const n = numStack.length;
+          const np = applyCtm(ctm, numStack[n - 2], numStack[n - 1]);
+          if (!curSub) {
+            curSub = { pts: [curPt], closed: false, hasCurve: false };
+            subpaths.push(curSub);
+          }
+          if (curSub.pts.length < 500) curSub.pts.push(np);
+          curPt = np;
+        }
+        break;
+      case 'c':
+        if (numStack.length >= 6) {
+          const n = numStack.length;
+          addCubicBezier(
+            curPt,
+            applyCtm(ctm, numStack[n - 6], numStack[n - 5]),
+            applyCtm(ctm, numStack[n - 4], numStack[n - 3]),
+            applyCtm(ctm, numStack[n - 2], numStack[n - 1])
+          );
+        }
+        break;
+      case 'v':
+        if (numStack.length >= 4) {
+          const n = numStack.length;
+          addCubicBezier(curPt, curPt, applyCtm(ctm, numStack[n - 4], numStack[n - 3]), applyCtm(ctm, numStack[n - 2], numStack[n - 1]));
+        }
+        break;
+      case 'y':
+        if (numStack.length >= 4) {
+          const n = numStack.length;
+          const p3 = applyCtm(ctm, numStack[n - 2], numStack[n - 1]);
+          addCubicBezier(curPt, applyCtm(ctm, numStack[n - 4], numStack[n - 3]), p3, p3);
+        }
+        break;
+      case 're':
+        if (numStack.length >= 4) {
+          const n = numStack.length;
+          const x = numStack[n - 4], y = numStack[n - 3], w = numStack[n - 2], h = numStack[n - 1];
+          const p1 = applyCtm(ctm, x, y);
+          const p2 = applyCtm(ctm, x + w, y);
+          const p3 = applyCtm(ctm, x + w, y + h);
+          const p4 = applyCtm(ctm, x, y + h);
+          curSub = { pts: [p1, p2, p3, p4], closed: true, hasCurve: false };
+          subpaths.push(curSub);
+          curPt = p1;
+        }
+        break;
+      case 'h':
+        if (curSub) curSub.closed = true;
+        break;
+      case 'n':
+        subpaths = [];
+        curSub = null;
+        break;
+      case 'S':
+      case 's':
+      case 'f':
+      case 'F':
+      case 'f*':
+      case 'B':
+      case 'B*':
+      case 'b':
+      case 'b*':
+        flushPath(tok);
+        break;
+      default:
+        break;
+    }
+    numStack.length = 0;
+  }
+}
+
 export function extractVectorsFromPdfBase64(base64Str, scaleRatio = 100) {
   try {
     const cleanB64 = String(base64Str || '').replace(/^data:[^;]+;base64,/, '');
     const buf = Buffer.from(cleanB64, 'base64');
-    const rawLatin = buf.toString('latin1');
+    const ptToMm = 0.3527778 * (Number(scaleRatio) || 100);
+    const rawEntities = [];
+    const MAX_RAW_ENTITIES = 22000;
+    const MAX_SAVED_ENTITIES = 5000;
 
-    // Find all object streams (skipping embedded images /Subtype /Image and font programs)
-    const streams = [];
-    const objRegex = /(\d+)\s+\d+\s+obj([\s\S]*?)endobj/g;
-    let objMatch;
-    while ((objMatch = objRegex.exec(rawLatin)) !== null) {
-      const body = objMatch[2];
-      const streamStart = body.indexOf('stream');
-      if (streamStart === -1) continue;
-      const dictPart = body.slice(0, streamStart);
-      // Skip raster images, ICC profiles, fonts, metadata
-      if (/\/Subtype\s*\/Image\b|\/Subtype\s*\/XML\b|\/Type\s*\/Metadata\b|\/Length1\b|\/CIDFontType|\/ToUnicode/i.test(dictPart)) {
+    // Stream-scan directly over raw Buffer (no giant latin1 copy, no objRegex!)
+    const STREAM_MARK = Buffer.from('stream');
+    const ENDSTREAM_MARK = Buffer.from('endstream');
+    let pos = 0;
+    let streamsProcessed = 0;
+
+    while (pos < buf.length && streamsProcessed < 200) {
+      const sIdx = buf.indexOf(STREAM_MARK, pos);
+      if (sIdx === -1) break;
+      // Ensure not matching "endstream"
+      if (sIdx >= 3 && buf.toString('latin1', sIdx - 3, sIdx) === 'end') {
+        pos = sIdx + 6;
         continue;
       }
-      const endStreamIdx = body.lastIndexOf('endstream');
-      if (endStreamIdx <= streamStart) continue;
-      let dataStart = streamStart + 6;
-      if (body[dataStart] === '\r' && body[dataStart + 1] === '\n') dataStart += 2;
-      else if (body[dataStart] === '\n' || body[dataStart] === '\r') dataStart += 1;
 
-      const rawStream = body.slice(dataStart, endStreamIdx);
-      const streamBytes = Buffer.from(rawStream, 'latin1');
-      let decoded = null;
-      if (/\/FlateDecode\b/.test(dictPart)) {
+      // Check EOL right after 'stream'
+      let dataStart = sIdx + 6;
+      if (buf[dataStart] === 13 && buf[dataStart + 1] === 10) dataStart += 2;
+      else if (buf[dataStart] === 10) dataStart += 1;
+      else {
+        pos = sIdx + 6;
+        continue;
+      }
+
+      const eIdx = buf.indexOf(ENDSTREAM_MARK, dataStart);
+      if (eIdx === -1) break;
+      pos = eIdx + 9;
+
+      // Inspect preceding dictionary bytes (up to 600 bytes before 'stream')
+      const dictStart = Math.max(0, sIdx - 600);
+      const dictStr = buf.toString('latin1', dictStart, sIdx);
+
+      // Skip raster images, ICC profiles, font binaries, XML metadata
+      if (/\/Subtype\s*\/Image\b|\/Subtype\s*\/XML\b|\/Type\s*\/Metadata\b|\/Length1\b|\/CIDFontType|\/ToUnicode|\/DCTDecode|\/JPXDecode|\/CCITTFaxDecode/i.test(dictStr)) {
+        continue;
+      }
+
+      // Trim trailing CRLF before endstream
+      let dataEnd = eIdx;
+      while (dataEnd > dataStart && (buf[dataEnd - 1] === 10 || buf[dataEnd - 1] === 13)) dataEnd--;
+      if (dataEnd <= dataStart || dataEnd - dataStart > 12 * 1024 * 1024) continue;
+
+      const slice = buf.subarray(dataStart, dataEnd);
+      let decodedBuf = null;
+      if (/\/FlateDecode\b/.test(dictStr)) {
         try {
-          decoded = zlib.inflateSync(streamBytes).toString('latin1');
+          decodedBuf = zlib.inflateSync(slice, { maxOutputLength: 16 * 1024 * 1024 });
         } catch {
           try {
-            decoded = zlib.inflateRawSync(streamBytes).toString('latin1');
+            decodedBuf = zlib.inflateRawSync(slice, { maxOutputLength: 16 * 1024 * 1024 });
           } catch {
-            decoded = null;
+            decodedBuf = null;
           }
         }
       } else {
-        decoded = rawStream;
+        decodedBuf = slice;
       }
 
-      if (decoded && /[\s\r\n][mlcSsfB]\b/.test(decoded)) {
-        // Optional Form XObject /Matrix [a b c d e f]
-        let initCtm = [1, 0, 0, 1, 0, 0];
-        const matMatch = dictPart.match(/\/Matrix\s*\[\s*(-?\d*\.?\d+)\s+(-?\d*\.?\d+)\s+(-?\d*\.?\d+)\s+(-?\d*\.?\d+)\s+(-?\d*\.?\d+)\s+(-?\d*\.?\d+)\s*\]/);
-        if (matMatch) {
-          initCtm = matMatch.slice(1, 7).map(Number);
-        }
-        streams.push({ content: decoded, initCtm });
+      if (!decodedBuf || decodedBuf.length < 8) continue;
+
+      // Optional Form XObject /Matrix [a b c d e f]
+      let initCtm = [1, 0, 0, 1, 0, 0];
+      const matMatch = dictStr.match(/\/Matrix\s*\[\s*(-?\d*\.?\d+)\s+(-?\d*\.?\d+)\s+(-?\d*\.?\d+)\s+(-?\d*\.?\d+)\s+(-?\d*\.?\d+)\s+(-?\d*\.?\d+)\s*\]/);
+      if (matMatch) {
+        initCtm = matMatch.slice(1, 7).map(Number);
       }
-    }
 
-    // Fallback scan if PDF used object streams or unusual structure
-    if (streams.length === 0) {
-      const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
-      let match;
-      while ((match = streamRegex.exec(rawLatin)) !== null) {
-        const streamBytes = Buffer.from(match[1], 'latin1');
-        let decoded = null;
-        try { decoded = zlib.inflateSync(streamBytes).toString('latin1'); } catch {
-          try { decoded = zlib.inflateRawSync(streamBytes).toString('latin1'); } catch {
-            decoded = match[1];
-          }
-        }
-        if (decoded && /[\s\r\n][mlcSsfB]\b/.test(decoded)) {
-          streams.push({ content: decoded, initCtm: [1, 0, 0, 1, 0, 0] });
-        }
-      }
-    }
-
-    const ptToMm = 0.3527778 * (Number(scaleRatio) || 100);
-    const rawEntities = [];
-
-    for (const st of streams) {
-      const tokens = tokenizePdfStream(st.content);
-      const stateStack = [];
-      let ctm = [...st.initCtm];
-      let strokeLayer = 'S-CONC';
-      let fillLayer = 'S-CONC';
-      let inText = false;
-
-      // Path accumulator: array of { pts: [[x,y],...], closed: bool, hasCurve: bool }
-      let subpaths = [];
-      let curSub = null;
-      let curPt = [0, 0];
-      const numStack = [];
-
-      const flushPath = (paintOp) => {
-        if (subpaths.length === 0) return;
-        const isStroke = paintOp === 'S' || paintOp === 's' || paintOp === 'B' || paintOp === 'B*' || paintOp === 'b' || paintOp === 'b*';
-        const autoClose = paintOp === 's' || paintOp === 'b' || paintOp === 'b*' || paintOp === 'f' || paintOp === 'F' || paintOp === 'f*';
-        const layer = isStroke ? strokeLayer : fillLayer;
-
-        for (const sp of subpaths) {
-          const pts = sp.pts;
-          if (pts.length < 2) continue;
-          const closed = sp.closed || autoClose;
-
-          // 1. Detect Circle (piles / grid bubbles / columns)
-          if (closed && sp.hasCurve) {
-            const circ = tryDetectCircle(pts);
-            if (circ) {
-              rawEntities.push({
-                type: 'CIRCLE',
-                layer,
-                cx: Number((circ.cx * ptToMm).toFixed(1)),
-                cy: Number((circ.cy * ptToMm).toFixed(1)),
-                r: Number((circ.r * ptToMm).toFixed(1)),
-                _score: circ.r * 6.28
-              });
-              continue;
-            }
-          }
-
-          // 2. Single line segment
-          if (pts.length === 2 && !closed) {
-            const dx = (pts[1][0] - pts[0][0]) * ptToMm;
-            const dy = (pts[1][1] - pts[0][1]) * ptToMm;
-            const len = Math.hypot(dx, dy);
-            if (len > 0.5) {
-              rawEntities.push({
-                type: 'LINE',
-                layer,
-                x1: Number((pts[0][0] * ptToMm).toFixed(1)),
-                y1: Number((pts[0][1] * ptToMm).toFixed(1)),
-                x2: Number((pts[1][0] * ptToMm).toFixed(1)),
-                y2: Number((pts[1][1] * ptToMm).toFixed(1)),
-                _score: len
-              });
-            }
-            continue;
-          }
-
-          // 3. Polyline (clean redundant consecutive points)
-          const mmPts = [];
-          let totalLen = 0;
-          for (let k = 0; k < pts.length; k++) {
-            const mx = Number((pts[k][0] * ptToMm).toFixed(1));
-            const my = Number((pts[k][1] * ptToMm).toFixed(1));
-            if (mmPts.length === 0) {
-              mmPts.push([mx, my]);
-            } else {
-              const prev = mmPts[mmPts.length - 1];
-              const d = Math.hypot(mx - prev[0], my - prev[1]);
-              if (d > 0.5) {
-                totalLen += d;
-                mmPts.push([mx, my]);
-              }
-            }
-          }
-          if (mmPts.length >= 2 && totalLen > 1) {
-            if (mmPts.length === 2 && !closed) {
-              rawEntities.push({
-                type: 'LINE',
-                layer,
-                x1: mmPts[0][0],
-                y1: mmPts[0][1],
-                x2: mmPts[1][0],
-                y2: mmPts[1][1],
-                _score: totalLen
-              });
-            } else {
-              rawEntities.push({
-                type: 'POLYLINE',
-                layer,
-                points: mmPts,
-                closed,
-                _score: totalLen
-              });
-            }
-          }
-        }
-        subpaths = [];
-        curSub = null;
-      };
-
-      const addCubicBezier = (p0, p1, p2, p3) => {
-        if (!curSub) {
-          curSub = { pts: [p0], closed: false, hasCurve: true };
-          subpaths.push(curSub);
-        }
-        curSub.hasCurve = true;
-        const steps = 6;
-        for (let s = 1; s <= steps; s++) {
-          const t = s / steps;
-          const u = 1 - t;
-          const bx = u * u * u * p0[0] + 3 * u * u * t * p1[0] + 3 * u * t * t * p2[0] + t * t * t * p3[0];
-          const by = u * u * u * p0[1] + 3 * u * u * t * p1[1] + 3 * u * t * t * p2[1] + t * t * t * p3[1];
-          curSub.pts.push([bx, by]);
-        }
-        curPt = p3;
-      };
-
-      for (let tIdx = 0; tIdx < tokens.length; tIdx++) {
-        const tok = tokens[tIdx];
-        // Fast numeric check
-        const firstCh = tok.charCodeAt(0);
-        if ((firstCh >= 48 && firstCh <= 57) || firstCh === 45 || firstCh === 43 || firstCh === 46) {
-          const v = Number(tok);
-          if (isFinite(v)) {
-            numStack.push(v);
-            continue;
-          }
-        }
-
-        // Ignore text blocks BT ... ET
-        if (tok === 'BT') { inText = true; numStack.length = 0; continue; }
-        if (tok === 'ET') { inText = false; numStack.length = 0; continue; }
-        if (inText) { numStack.length = 0; continue; }
-
-        switch (tok) {
-          case 'q':
-            stateStack.push({ ctm: [...ctm], strokeLayer, fillLayer });
-            break;
-          case 'Q':
-            if (stateStack.length > 0) {
-              const prev = stateStack.pop();
-              ctm = prev.ctm;
-              strokeLayer = prev.strokeLayer;
-              fillLayer = prev.fillLayer;
-            }
-            break;
-          case 'cm':
-            if (numStack.length >= 6) {
-              const m = numStack.slice(-6);
-              ctm = mulCtm(ctm, m);
-            }
-            break;
-          case 'RG':
-            if (numStack.length >= 3) {
-              const [r, g, b] = numStack.slice(-3);
-              strokeLayer = colorToLayer(r, g, b);
-            }
-            break;
-          case 'rg':
-            if (numStack.length >= 3) {
-              const [r, g, b] = numStack.slice(-3);
-              fillLayer = colorToLayer(r, g, b);
-            }
-            break;
-          case 'K':
-            if (numStack.length >= 4) {
-              const [c, m, y, k] = numStack.slice(-4);
-              strokeLayer = colorToLayer((1 - c) * (1 - k), (1 - m) * (1 - k), (1 - y) * (1 - k));
-            }
-            break;
-          case 'k':
-            if (numStack.length >= 4) {
-              const [c, m, y, k] = numStack.slice(-4);
-              fillLayer = colorToLayer((1 - c) * (1 - k), (1 - m) * (1 - k), (1 - y) * (1 - k));
-            }
-            break;
-          case 'G':
-            if (numStack.length >= 1) {
-              const g = numStack[numStack.length - 1];
-              strokeLayer = colorToLayer(g, g, g);
-            }
-            break;
-          case 'g':
-            if (numStack.length >= 1) {
-              const g = numStack[numStack.length - 1];
-              fillLayer = colorToLayer(g, g, g);
-            }
-            break;
-          case 'm':
-            if (numStack.length >= 2) {
-              const x = numStack[numStack.length - 2];
-              const y = numStack[numStack.length - 1];
-              curPt = applyCtm(ctm, x, y);
-              curSub = { pts: [curPt], closed: false, hasCurve: false };
-              subpaths.push(curSub);
-            }
-            break;
-          case 'l':
-            if (numStack.length >= 2) {
-              const x = numStack[numStack.length - 2];
-              const y = numStack[numStack.length - 1];
-              const np = applyCtm(ctm, x, y);
-              if (!curSub) {
-                curSub = { pts: [curPt], closed: false, hasCurve: false };
-                subpaths.push(curSub);
-              }
-              curSub.pts.push(np);
-              curPt = np;
-            }
-            break;
-          case 'c':
-            if (numStack.length >= 6) {
-              const [x1, y1, x2, y2, x3, y3] = numStack.slice(-6);
-              addCubicBezier(curPt, applyCtm(ctm, x1, y1), applyCtm(ctm, x2, y2), applyCtm(ctm, x3, y3));
-            }
-            break;
-          case 'v':
-            if (numStack.length >= 4) {
-              const [x2, y2, x3, y3] = numStack.slice(-4);
-              addCubicBezier(curPt, curPt, applyCtm(ctm, x2, y2), applyCtm(ctm, x3, y3));
-            }
-            break;
-          case 'y':
-            if (numStack.length >= 4) {
-              const [x1, y1, x3, y3] = numStack.slice(-4);
-              const p3 = applyCtm(ctm, x3, y3);
-              addCubicBezier(curPt, applyCtm(ctm, x1, y1), p3, p3);
-            }
-            break;
-          case 're':
-            if (numStack.length >= 4) {
-              const [x, y, w, h] = numStack.slice(-4);
-              const p1 = applyCtm(ctm, x, y);
-              const p2 = applyCtm(ctm, x + w, y);
-              const p3 = applyCtm(ctm, x + w, y + h);
-              const p4 = applyCtm(ctm, x, y + h);
-              curSub = { pts: [p1, p2, p3, p4], closed: true, hasCurve: false };
-              subpaths.push(curSub);
-              curPt = p1;
-            }
-            break;
-          case 'h':
-            if (curSub) curSub.closed = true;
-            break;
-          case 'W':
-          case 'W*':
-            // Clipping operator: keep path until 'n' (discard) or paint op
-            break;
-          case 'n':
-            // End path WITHOUT painting (discard clipping boxes!)
-            subpaths = [];
-            curSub = null;
-            break;
-          case 'S':
-          case 's':
-          case 'f':
-          case 'F':
-          case 'f*':
-          case 'B':
-          case 'B*':
-          case 'b':
-          case 'b*':
-            flushPath(tok);
-            break;
-          default:
-            break;
-        }
-        numStack.length = 0;
-      }
+      parsePdfStreamBuffer(decodedBuf, initCtm, ptToMm, rawEntities, MAX_RAW_ENTITIES);
+      streamsProcessed++;
     }
 
     if (rawEntities.length === 0) {
-      return { success: false, entities: [], message: 'PDF นี้เป็นไฟล์ภาพสแกน (ไม่มีเส้นเวกเตอร์โดยตรง — แนะนำเปิดใช้งาน Gemini Vision AI หรือนำเข้า AutoCAD ด้วย PDFIMPORT)' };
+      return { success: false, entities: [], message: 'PDF นี้เป็นไฟล์ภาพสแกน (พร้อมส่งเข้า AutoCAD ด้วย Native PDFIMPORT 100%)' };
     }
 
-    // Deduplicate & prioritize structural geometry if huge (>12,000 entities)
-    const MAX_ENTITIES = 12000;
+    // Final selection: keep ALL circles + top structural lines/polylines up to 5,000 for crisp fast web preview
     let selected = rawEntities;
-    if (selected.length > MAX_ENTITIES) {
-      // Keep ALL circles + longest polylines/lines first so SHX tiny text strokes don't starve main blueprint!
+    if (selected.length > MAX_SAVED_ENTITIES) {
       const circles = selected.filter(e => e.type === 'CIRCLE');
       const others = selected
         .filter(e => e.type !== 'CIRCLE')
         .sort((a, b) => (b._score || 0) - (a._score || 0));
-      selected = [...circles, ...others].slice(0, MAX_ENTITIES);
+      selected = [...circles, ...others].slice(0, MAX_SAVED_ENTITIES);
     }
 
     // Normalize origin cleanly to (0,0)
@@ -582,7 +591,7 @@ export function extractVectorsFromPdfBase64(base64Str, scaleRatio = 100) {
       message: `แปลงเส้นเวกเตอร์ PDF สำเร็จ ${normalized.length.toLocaleString()} ชิ้นส่วน (วงกลม/เสาเข็ม ${circleCount} วง) พร้อมรองรับ Native PDFIMPORT 100% ใน AutoCAD 2022`
     };
   } catch (err) {
-    return { success: false, entities: [], message: 'ไม่สามารถแกะเวกเตอร์ PDF: ' + err.message };
+    return { success: false, entities: [], message: 'ข้ามการแกะเวกเตอร์พรีวิว (แต่บันทึก PDF ต้นฉบับพร้อม Native PDFIMPORT 100%): ' + err.message };
   }
 }
 

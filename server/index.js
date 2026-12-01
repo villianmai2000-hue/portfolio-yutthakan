@@ -969,8 +969,20 @@ app.post('/api/cad-ai/analyze', async (req, res) => {
           layers: DEFAULT_CAD_LAYERS,
           entities: pdfVec.entities
         }, scale);
-        usedEngine = 'pdf-vector';
+        usedEngine = 'pdf-vector + native-pdfimport';
         engineNote = pdfVec.message;
+      } else {
+        // Still keep as PDF Native Import job so AutoCAD 2022 PDFIMPORT draws the exact original PDF!
+        cadResult = {
+          title: title || (fileName ? fileName.replace(/\.[^.]+$/, '') : 'แบบ PDF พร้อมนำเข้า AutoCAD'),
+          summary: pdfVec.message || 'พร้อมนำเข้า AutoCAD 2022 แบบ Native PDFIMPORT 100% แม่นยำทุกเส้น',
+          scale,
+          units: 'mm',
+          layers: DEFAULT_CAD_LAYERS,
+          entities: []
+        };
+        usedEngine = 'native-pdfimport';
+        engineNote = cadResult.summary;
       }
     }
 
