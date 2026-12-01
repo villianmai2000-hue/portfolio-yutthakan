@@ -508,25 +508,47 @@ export const PVC_PIPE_SIZES = [
   '10" (250 mm.)', '12" (300 mm.)'
 ];
 
+// Normalize all steel arrays so every item ALWAYS has .label and BOX_STANDARDS has .subType ('SHS' | 'RHS')
+I_BEAM_STANDARDS.forEach(b => { if (!b.label) b.label = b.size; });
+WF_STANDARDS.forEach(b => { if (!b.label) b.label = b.size; });
+H_BEAM_STANDARDS.forEach(b => { if (!b.label) b.label = b.size; });
+BOX_STANDARDS.forEach(b => {
+  const m = String(b.size || '').match(/^(\d+(?:\.\d+)?)x(\d+(?:\.\d+)?)/i);
+  const isSquare = m ? Number(m[1]) === Number(m[2]) : true;
+  if (!b.subType) b.subType = isSquare ? 'SHS' : 'RHS';
+  if (!b.label) b.label = `${b.subType} ${b.size}`;
+});
+C_CHANNEL_STANDARDS.forEach(c => { if (!c.label) c.label = c.size; });
+ROUND_PIPE_STANDARDS.forEach(p => { if (!p.label) p.label = p.size; });
+PVC_85_STANDARDS.forEach(p => { if (!p.label) p.label = p.size; });
+PVC_135_STANDARDS.forEach(p => { if (!p.label) p.label = p.size; });
+
 // Helper mapping for unit weights (kg/m)
 export const UNIT_WEIGHT_LOOKUP = {};
 
 // Fill REBAR
-REBAR_STANDARDS.forEach(r => { UNIT_WEIGHT_LOOKUP[r.size] = r.weight; });
+REBAR_STANDARDS.forEach(r => {
+  UNIT_WEIGHT_LOOKUP[r.size] = r.weight;
+  if (r.label) UNIT_WEIGHT_LOOKUP[r.label] = r.weight;
+});
 
 // Fill BEAMS
-H_BEAM_STANDARDS.forEach(b => { UNIT_WEIGHT_LOOKUP[b.size] = b.weight; });
-I_BEAM_STANDARDS.forEach(b => { UNIT_WEIGHT_LOOKUP[b.size] = b.weight; });
-WF_STANDARDS.forEach(b => { UNIT_WEIGHT_LOOKUP[b.size] = b.weight; });
+[...H_BEAM_STANDARDS, ...I_BEAM_STANDARDS, ...WF_STANDARDS].forEach(b => {
+  UNIT_WEIGHT_LOOKUP[b.size] = b.weight;
+  if (b.label) UNIT_WEIGHT_LOOKUP[b.label] = b.weight;
+});
 
 // Fill BOX & C & PIPE
-BOX_STANDARDS.forEach(b => { UNIT_WEIGHT_LOOKUP[b.size] = b.weight; });
-C_CHANNEL_STANDARDS.forEach(c => { UNIT_WEIGHT_LOOKUP[c.size] = c.weight; });
-ROUND_PIPE_STANDARDS.forEach(p => { UNIT_WEIGHT_LOOKUP[p.size] = p.weight; });
+[...BOX_STANDARDS, ...C_CHANNEL_STANDARDS, ...ROUND_PIPE_STANDARDS].forEach(x => {
+  UNIT_WEIGHT_LOOKUP[x.size] = x.weight;
+  if (x.label) UNIT_WEIGHT_LOOKUP[x.label] = x.weight;
+});
 
 // Fill PVC
-PVC_85_STANDARDS.forEach(p => { UNIT_WEIGHT_LOOKUP[p.size] = p.weight; });
-PVC_135_STANDARDS.forEach(p => { UNIT_WEIGHT_LOOKUP[p.size] = p.weight; });
+[...PVC_85_STANDARDS, ...PVC_135_STANDARDS].forEach(p => {
+  UNIT_WEIGHT_LOOKUP[p.size] = p.weight;
+  if (p.label) UNIT_WEIGHT_LOOKUP[p.label] = p.weight;
+});
 
 export function getUnitWeight(sizeStr, defaultWeight = 0) {
   if (!sizeStr) return defaultWeight;

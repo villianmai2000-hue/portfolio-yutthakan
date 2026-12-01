@@ -1602,16 +1602,20 @@ export const DataService = {
     return newJob;
   },
 
-  async saveCadAiSourceFile(jobId, { fileName, mimeType, base64Data }) {
-    if (!jobId || !base64Data) return false;
-    const cleanB64 = String(base64Data).replace(/^data:[^;]+;base64,/, '');
-    // Keep within MongoDB 16MB doc limit (~10MB raw PDF)
-    if (cleanB64.length > 14 * 1024 * 1024) return false;
+  async saveCadAiSourceFile(jobId, { fileName, mimeType, base64Data, buffer }) {
+    if (!jobId || (!base64Data && !buffer)) return false;
+    let rawBuf = buffer;
+    if (!rawBuf && base64Data) {
+      const cleanB64 = String(base64Data).replace(/^data:[^;]+;base64,/, '');
+      rawBuf = Buffer.from(cleanB64, 'base64');
+    }
+    // Keep safely within MongoDB 16MB BSON doc limit (~14MB raw binary PDF)
+    if (!rawBuf || rawBuf.length > 14 * 1024 * 1024) return false;
     const record = {
       jobId,
       fileName: fileName || `${jobId}.pdf`,
       mimeType: mimeType || 'application/pdf',
-      base64Data: cleanB64,
+      binaryData: rawBuf,
       createdAt: new Date().toISOString()
     };
     const database = await connectDB();
@@ -1625,7 +1629,7 @@ export const DataService = {
     }
     const dir = path.join(DATA_DIR, 'cad_ai_files');
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, `${jobId}.pdf`), Buffer.from(cleanB64, 'base64'));
+    fs.writeFileSync(path.join(dir, `${jobId}.pdf`), rawBuf);
     return true;
   },
 
@@ -1634,6 +1638,16 @@ export const DataService = {
     const database = await connectDB();
     if (database) {
       const doc = await database.collection('cad_ai_files').findOne({ jobId });
+      if (doc && doc.binaryData) {
+        const outBuf = Buffer.isBuffer(doc.binaryData)
+          ? doc.binaryData
+          : (doc.binaryData.buffer ? Buffer.from(doc.binaryData.buffer) : Buffer.from(doc.binaryData));
+        return {
+          fileName: doc.fileName || `${jobId}.pdf`,
+          mimeType: doc.mimeType || 'application/pdf',
+          buffer: outBuf
+        };
+      }
       if (doc && doc.base64Data) {
         return {
           fileName: doc.fileName || `${jobId}.pdf`,

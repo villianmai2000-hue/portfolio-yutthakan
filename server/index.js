@@ -4,10 +4,12 @@ import dotenv from 'dotenv';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
+import multer from 'multer';
 import { DataService, connectDB, DEFAULT_OWNER } from './db.js';
 import {
   DEFAULT_CAD_LAYERS,
   extractVectorsFromPdfBase64,
+  extractVectorsFromPdfBuffer,
   analyzeWithGeminiVision,
   generateParametricCad,
   sanitizeCadDrawing,
@@ -912,6 +914,152 @@ app.get('/api/cad-ai/jobs', async (req, res) => {
       hasServerGeminiKey: Boolean(process.env.GEMINI_API_KEY)
     });
   } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+const cadUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 18 * 1024 * 1024 }
+});
+
+// Fast Binary Multipart Upload for PDF / Image (Zero Base64 JSON RAM overhead -> 502-proof on Render!)
+app.post('/api/cad-ai/analyze-upload', cadUpload.single('file'), async (req, res) => {
+  try {
+    const body = req.body || {};
+    const title = body.title || '';
+    const drawingType = body.drawingType || 'auto';
+    const scale = body.scale || '1:100';
+    const instructions = body.instructions || '';
+    const apiKey = body.apiKey || '';
+    const pdfPage = Number(body.pdfPage) || 1;
+    const sourcePreview = body.sourcePreview && body.sourcePreview.length < 250000 ? body.sourcePreview : '';
+    let clientTracedEntities = null;
+    if (body.clientTracedEntities) {
+      try { clientTracedEntities = JSON.parse(body.clientTracedEntities); } catch {}
+    }
+
+    const uploadedFile = req.file;
+    // Decode UTF-8 Thai filename safely if latin1-encoded by multer
+    let fileName = body.fileName || uploadedFile?.originalname || '';
+    if (uploadedFile && !body.fileName) {
+      try { fileName = Buffer.from(uploadedFile.originalname, 'latin1').toString('utf8'); } catch {}
+    }
+    const fileType = body.fileType || uploadedFile?.mimetype || '';
+    const fileBuf = uploadedFile?.buffer || null;
+    const isPdf = fileType === 'application/pdf' || fileName.toLowerCase().endsWith('.pdf');
+    const scaleNum = parseInt(String(scale).split(':')[1], 10) || 100;
+
+    let cadResult = null;
+    let usedEngine = 'parametric-ai';
+    let engineNote = '';
+
+    // 1. Gemini Vision AI if key configured
+    const effectiveKey = (apiKey || process.env.GEMINI_API_KEY || '').trim();
+    if (effectiveKey && drawingType !== 'pdf_vector' && drawingType !== 'image_trace') {
+      const geminiRes = await analyzeWithGeminiVision({
+        base64Data: fileBuf ? fileBuf.toString('base64') : '',
+        mimeType: fileType || (isPdf ? 'application/pdf' : 'image/png'),
+        prompt: instructions || title,
+        drawingType,
+        scale,
+        apiKey: effectiveKey
+      });
+      if (geminiRes.success && geminiRes.data) {
+        cadResult = geminiRes.data;
+        usedEngine = `gemini-vision (${geminiRes.model})`;
+        engineNote = 'วิเคราะห์แบบจากไฟล์ด้วย Gemini Vision AI สำเร็จ';
+      } else {
+        engineNote = `Gemini fallback: ${geminiRes.error}`;
+      }
+    }
+
+    // 2. Streaming Buffer Vector PDF extraction (zero base64, 2.5s budget)
+    if (!cadResult && isPdf && fileBuf) {
+      const pdfVec = extractVectorsFromPdfBuffer(fileBuf, scaleNum);
+      if (pdfVec.success && pdfVec.entities.length > 0) {
+        cadResult = sanitizeCadDrawing({
+          title: title || fileName.replace(/\.[^.]+$/, '') || 'แบบ PDF',
+          summary: pdfVec.message,
+          scale,
+          units: 'mm',
+          layers: DEFAULT_CAD_LAYERS,
+          entities: pdfVec.entities
+        }, scale);
+        usedEngine = 'pdf-vector + native-pdfimport';
+        engineNote = pdfVec.message;
+      } else {
+        cadResult = {
+          title: title || fileName.replace(/\.[^.]+$/, '') || 'แบบ PDF พร้อมนำเข้า AutoCAD',
+          summary: pdfVec.message || 'พร้อมนำเข้า AutoCAD 2022 แบบ Native PDFIMPORT 100% แม่นยำทุกเส้น',
+          scale,
+          units: 'mm',
+          layers: DEFAULT_CAD_LAYERS,
+          entities: []
+        };
+        usedEngine = 'native-pdfimport';
+        engineNote = cadResult.summary;
+      }
+    }
+
+    // 3. Client-side Image Edge Tracer
+    if (!cadResult && Array.isArray(clientTracedEntities) && clientTracedEntities.length > 0) {
+      cadResult = sanitizeCadDrawing({
+        title: title || `แกะเส้น CAD จากรูป ${fileName || 'Image'}`,
+        summary: `แกะเส้นขอบโครงสร้างจากรูปภาพอัตโนมัติจำนวน ${clientTracedEntities.length} เส้น (สเกล ${scale})`,
+        scale,
+        units: 'mm',
+        layers: DEFAULT_CAD_LAYERS,
+        entities: clientTracedEntities
+      }, scale);
+      usedEngine = 'image-trace';
+      engineNote = `แกะเส้นจากรูปภาพอัตโนมัติ ${clientTracedEntities.length} เส้น`;
+    }
+
+    // 4. Smart Parametric fallback
+    if (!cadResult) {
+      cadResult = generateParametricCad({
+        drawingType,
+        prompt: instructions || title,
+        title,
+        scale
+      });
+      usedEngine = 'parametric-ai';
+      if (!engineNote) engineNote = 'สร้างแบบมาตรฐานโครงสร้าง/สถาปัตย์อัตโนมัติจากคำสั่ง';
+    }
+
+    const jobId = `cad-${Date.now()}`;
+    let hasPdf = false;
+    if (isPdf && fileBuf) {
+      hasPdf = await DataService.saveCadAiSourceFile(jobId, {
+        fileName: fileName || `${jobId}.pdf`,
+        mimeType: 'application/pdf',
+        buffer: fileBuf
+      });
+    }
+
+    const savedJob = await DataService.createCadAiJob({
+      id: jobId,
+      title: title || cadResult.title,
+      summary: cadResult.summary || engineNote,
+      category: drawingType,
+      scale: cadResult.scale || scale,
+      units: cadResult.units || 'mm',
+      engine: usedEngine,
+      instructions,
+      sourceFileName: fileName,
+      sourceFileType: fileType,
+      sourcePreview,
+      hasPdf,
+      pdfPage,
+      layers: cadResult.layers,
+      entities: cadResult.entities,
+      status: 'queued'
+    });
+
+    res.json({ success: true, job: savedJob, note: engineNote });
+  } catch (err) {
+    console.error('CAD AI analyze-upload error:', err);
     res.status(500).json({ error: err.message });
   }
 });

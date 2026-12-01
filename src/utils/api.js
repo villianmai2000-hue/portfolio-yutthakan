@@ -104,6 +104,22 @@ export const api = {
   // AI AutoCAD Live Drawing Studio (PDF/Image -> AutoCAD 2022 Live)
   getCadAiJobs: () => request('/cad-ai/jobs'),
   analyzeCadAi: (payload) => request('/cad-ai/analyze', { method: 'POST', body: JSON.stringify(payload) }),
+  analyzeCadAiUpload: async (formData) => {
+    const token = getToken();
+    const headers = token ? { 'Authorization': `Bearer ${token}` } : {};
+    const response = await fetch(`${BASE_URL}/cad-ai/analyze-upload`, {
+      method: 'POST',
+      headers,
+      body: formData
+    });
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
+      const err = new Error(errorData.error || `Request failed with status ${response.status}`);
+      err.status = response.status;
+      throw err;
+    }
+    return response.json();
+  },
   createCadAiJob: (payload) => request('/cad-ai/jobs', { method: 'POST', body: JSON.stringify(payload) }),
   pushCadAiLive: (id) => request(`/cad-ai/jobs/${id}/push-live`, { method: 'POST' }),
   markCadAiDrawn: (id) => request(`/cad-ai/jobs/${id}/mark-drawn`, { method: 'POST' }),

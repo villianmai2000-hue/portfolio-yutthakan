@@ -206,26 +206,43 @@ export default function CadAiStudio({ showFeedback }) {
       showFeedback?.('error', 'รองรับเฉพาะไฟล์ PDF หรือไฟล์รูปภาพ (PNG, JPG, WebP) เท่านั้น');
       return;
     }
+    if (file.size > 16 * 1024 * 1024) {
+      showFeedback?.('error', 'ไฟล์ใหญ่เกิน 16 MB กรุณาย่อขนาดไฟล์ก่อนอัปโหลด');
+      return;
+    }
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = reader.result;
+    const baseName = file.name.replace(/\.[^.]+$/, '');
+    if (!title) setTitle(baseName);
+    if (isPdf && !geminiApiKey && !hasServerKey && drawingType === 'auto') {
+      setDrawingType('pdf_vector');
+    }
+
+    if (isPdf) {
       setUploadedFile({
+        rawFile: file,
         name: file.name,
-        type: file.type || (isPdf ? 'application/pdf' : 'image/png'),
+        type: 'application/pdf',
         sizeKb: Math.round(file.size / 1024),
-        isPdf,
-        dataUrl,
-        previewUrl: isImg ? dataUrl : ''
+        isPdf: true,
+        dataUrl: '',
+        previewUrl: ''
       });
-      if (!title) {
-        setTitle(file.name.replace(/\.[^.]+$/, ''));
-      }
-      if (isPdf && !geminiApiKey && !hasServerKey && drawingType === 'auto') {
-        setDrawingType('pdf_vector');
-      }
-    };
-    reader.readAsDataURL(file);
+    } else {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = reader.result;
+        setUploadedFile({
+          rawFile: file,
+          name: file.name,
+          type: file.type || 'image/png',
+          sizeKb: Math.round(file.size / 1024),
+          isPdf: false,
+          dataUrl,
+          previewUrl: dataUrl
+        });
+      };
+      reader.readAsDataURL(file);
+    }
   };
 
   const handleSaveApiKey = () => {
@@ -234,38 +251,71 @@ export default function CadAiStudio({ showFeedback }) {
     showFeedback?.('success', geminiApiKey.trim() ? 'บันทึก Gemini Vision API Key เรียบร้อย (พร้อมอ่านแบบ PDF/รูปภาพอัตโนมัติ)' : 'ล้าง API Key เรียบร้อย');
   };
 
-  // Run Analysis & Generate CAD Drawing
+  // Run Analysis & Generate CAD Drawing (Binary Multipart upload for files + Auto-Retry on Render wake-up 502/503)
   const handleGenerate = async (e) => {
     e?.preventDefault();
     setAnalyzing(true);
     try {
       let clientTracedEntities = null;
-      const shouldTraceImage = uploadedFile && !uploadedFile.isPdf && (drawingType === 'image_trace' || (!geminiApiKey.trim() && !hasServerKey));
+      const shouldTraceImage = uploadedFile && !uploadedFile.isPdf && uploadedFile.dataUrl && (drawingType === 'image_trace' || (!geminiApiKey.trim() && !hasServerKey));
       if (shouldTraceImage) {
         clientTracedEntities = await traceImageToCadEntities(uploadedFile.dataUrl, scale);
       }
 
-      const res = await api.analyzeCadAi({
-        title: title.trim() || (uploadedFile ? uploadedFile.name.replace(/\.[^.]+$/, '') : ''),
-        drawingType,
-        scale,
-        instructions: instructions.trim(),
-        fileName: uploadedFile?.name || '',
-        fileType: uploadedFile?.type || '',
-        fileData: uploadedFile?.dataUrl || '',
-        sourcePreview: uploadedFile?.previewUrl || '',
-        pdfPage: Number(pdfPage) || 1,
-        clientTracedEntities,
-        apiKey: geminiApiKey.trim()
-      });
+      const finalTitle = title.trim() || (uploadedFile ? uploadedFile.name.replace(/\.[^.]+$/, '') : '');
 
-      if (res.job) {
+      const sendRequest = async () => {
+        if (uploadedFile?.rawFile) {
+          const fd = new FormData();
+          fd.append('file', uploadedFile.rawFile, uploadedFile.name);
+          fd.append('fileName', uploadedFile.name);
+          fd.append('fileType', uploadedFile.type);
+          fd.append('title', finalTitle);
+          fd.append('drawingType', drawingType);
+          fd.append('scale', scale);
+          fd.append('instructions', instructions.trim());
+          fd.append('pdfPage', String(Number(pdfPage) || 1));
+          if (geminiApiKey.trim()) fd.append('apiKey', geminiApiKey.trim());
+          if (uploadedFile.previewUrl && uploadedFile.previewUrl.length < 240000) {
+            fd.append('sourcePreview', uploadedFile.previewUrl);
+          }
+          if (clientTracedEntities && clientTracedEntities.length > 0) {
+            fd.append('clientTracedEntities', JSON.stringify(clientTracedEntities));
+          }
+          return await api.analyzeCadAiUpload(fd);
+        }
+        return await api.analyzeCadAi({
+          title: finalTitle,
+          drawingType,
+          scale,
+          instructions: instructions.trim(),
+          pdfPage: Number(pdfPage) || 1,
+          clientTracedEntities,
+          apiKey: geminiApiKey.trim()
+        });
+      };
+
+      let res;
+      try {
+        res = await sendRequest();
+      } catch (firstErr) {
+        const msg = String(firstErr?.message || '');
+        if (firstErr?.status === 502 || firstErr?.status === 503 || msg.includes('502') || msg.includes('503')) {
+          showFeedback?.('info', 'เซิร์ฟเวอร์กำลังตื่นจากการพักเครื่อง (Render) กำลังลองส่งใหม่อัตโนมัติใน 4 วินาที...');
+          await new Promise(r => setTimeout(r, 4000));
+          res = await sendRequest();
+        } else {
+          throw firstErr;
+        }
+      }
+
+      if (res?.job) {
         setSelectedJob(res.job);
         setViewMode(res.job.hasPdf && (!res.job.entities || res.job.entities.length === 0) ? 'pdf' : 'cad');
         setZoom(1);
         setHiddenLayers({});
         await loadJobs(true);
-        showFeedback?.('success', `สร้างแบบ CAD "${res.job.title}" สำเร็จ (${res.job.entities?.length || 0} ชิ้นส่วน) และส่งเข้าคิววาดสด AutoCAD แล้ว!`);
+        showFeedback?.('success', `สร้างแบบ CAD "${res.job.title}" สำเร็จ (${(res.job.entities?.length || 0).toLocaleString()} ชิ้นส่วน) และส่งเข้าคิววาดสด AutoCAD แล้ว!`);
       }
     } catch (err) {
       showFeedback?.('error', 'สร้างแบบ CAD ไม่สำเร็จ: ' + err.message);

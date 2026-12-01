@@ -87,9 +87,10 @@ function isPdfDelimiter(c) {
 }
 
 // Low-memory single-pass streaming PDF content buffer parser (Zero token array allocation -> OOM-proof!)
-function parsePdfStreamBuffer(streamBuf, initCtm, ptToMm, rawEntities, maxRawEntities) {
+function parsePdfStreamBuffer(streamBuf, initCtm, ptToMm, rawEntities, maxRawEntities, deadlineMs = 0) {
   const len = streamBuf.length;
   let i = 0;
+  let opsCount = 0;
   const stateStack = [];
   let ctm = [...initCtm];
   let strokeLayer = 'S-CONC';
@@ -224,6 +225,9 @@ function parsePdfStreamBuffer(streamBuf, initCtm, ptToMm, rawEntities, maxRawEnt
   };
 
   while (i < len) {
+    if (deadlineMs > 0 && (++opsCount & 4095) === 0 && Date.now() > deadlineMs) {
+      break;
+    }
     const ch = streamBuf[i];
     if (ch <= 32) { i++; continue; }
     // Comment %
@@ -445,13 +449,21 @@ function parsePdfStreamBuffer(streamBuf, initCtm, ptToMm, rawEntities, maxRawEnt
 }
 
 export function extractVectorsFromPdfBase64(base64Str, scaleRatio = 100) {
+  const cleanB64 = String(base64Str || '').replace(/^data:[^;]+;base64,/, '');
+  const buf = Buffer.from(cleanB64, 'base64');
+  return extractVectorsFromPdfBuffer(buf, scaleRatio);
+}
+
+export function extractVectorsFromPdfBuffer(buf, scaleRatio = 100) {
   try {
-    const cleanB64 = String(base64Str || '').replace(/^data:[^;]+;base64,/, '');
-    const buf = Buffer.from(cleanB64, 'base64');
+    if (!buf || !buf.length) {
+      return { success: false, entities: [], message: 'ไม่พบข้อมูลไฟล์ PDF' };
+    }
     const ptToMm = 0.3527778 * (Number(scaleRatio) || 100);
     const rawEntities = [];
     const MAX_RAW_ENTITIES = 22000;
     const MAX_SAVED_ENTITIES = 5000;
+    const deadlineMs = Date.now() + 2500; // Hard 2.5s cap -> zero Render timeout / 502 risk!
 
     // Stream-scan directly over raw Buffer (no giant latin1 copy, no objRegex!)
     const STREAM_MARK = Buffer.from('stream');
@@ -459,7 +471,7 @@ export function extractVectorsFromPdfBase64(base64Str, scaleRatio = 100) {
     let pos = 0;
     let streamsProcessed = 0;
 
-    while (pos < buf.length && streamsProcessed < 200) {
+    while (pos < buf.length && streamsProcessed < 120 && Date.now() < deadlineMs) {
       const sIdx = buf.indexOf(STREAM_MARK, pos);
       if (sIdx === -1) break;
       // Ensure not matching "endstream"
@@ -520,7 +532,7 @@ export function extractVectorsFromPdfBase64(base64Str, scaleRatio = 100) {
         initCtm = matMatch.slice(1, 7).map(Number);
       }
 
-      parsePdfStreamBuffer(decodedBuf, initCtm, ptToMm, rawEntities, MAX_RAW_ENTITIES);
+      parsePdfStreamBuffer(decodedBuf, initCtm, ptToMm, rawEntities, MAX_RAW_ENTITIES, deadlineMs);
       streamsProcessed++;
     }
 

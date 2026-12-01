@@ -3640,11 +3640,13 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                       defaultType = 'เพลท 300x300x6mm'; 
                       defaultStdLen = 0;
                     } else if (cat.id === 'box_c_pipe') { 
-                      defaultType = 'SHS 50x50x2.3 mm.'; 
+                      const firstShs = BOX_STANDARDS.find(b => b.subType === 'SHS') || BOX_STANDARDS[0];
+                      defaultType = firstShs?.label || firstShs?.size || 'SHS 50x50x2.3 mm.'; 
                       defaultStdLen = 6; 
                       defaultSub = 'SHS';
                     } else if (cat.id === 'pvc') { 
-                      defaultType = 'PVC 8.5 2" (55mm)'; 
+                      const defPvc = PVC_85_STANDARDS[5] || PVC_85_STANDARDS[0];
+                      defaultType = defPvc?.label || defPvc?.size || 'ท่อPVC 2" (OD 60mm. หนา 2.9mm.) คลาส 8.5'; 
                       defaultStdLen = 4; 
                       defaultSub = 'pipe_85';
                     }
@@ -4089,7 +4091,7 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                               setRebarForm({ 
                                 ...rebarForm, 
                                 subCategory: sub,
-                                rebarType: firstItem.label
+                                rebarType: firstItem?.label || firstItem?.size || ''
                               });
                             }}
                             className={`px-3 py-1 rounded-lg text-xs font-semibold ${
@@ -4113,11 +4115,14 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                           : rebarForm.subCategory === 'WF' 
                           ? WF_STANDARDS 
                           : H_BEAM_STANDARDS
-                        ).map((bm, i) => (
-                          <option key={i} value={bm.label}>
-                            {bm.label} — {bm.weight6m} กก./6ม. ({bm.weight} กก./ม.)
-                          </option>
-                        ))}
+                        ).map((bm, i) => {
+                          const lbl = bm.label || bm.size;
+                          return (
+                            <option key={i} value={lbl}>
+                              {lbl} — {bm.weight6m} กก./6ม. ({bm.weight} กก./ม.)
+                            </option>
+                          );
+                        })}
                       </select>
                     </div>
                   )}
@@ -4380,7 +4385,7 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                               setRebarForm({ 
                                 ...rebarForm, 
                                 subCategory: sub.id,
-                                rebarType: firstItem.label
+                                rebarType: firstItem?.label || firstItem?.size || ''
                               });
                             }}
                             className={`px-2.5 py-1 rounded-lg text-xs font-semibold ${
@@ -4406,11 +4411,14 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                           : rebarForm.subCategory === 'RHS'
                           ? BOX_STANDARDS.filter(b => b.subType === 'RHS')
                           : BOX_STANDARDS.filter(b => b.subType === 'SHS')
-                        ).map((item, i) => (
-                          <option key={i} value={item.label}>
-                            {item.label} — {item.weight6m} กก./6ม. ({item.weight} กก./ม.)
-                          </option>
-                        ))}
+                        ).map((item, i) => {
+                          const lbl = item.label || item.size;
+                          return (
+                            <option key={i} value={lbl}>
+                              {lbl} — {item.weight6m} กก./6ม. ({item.weight} กก./ม.)
+                            </option>
+                          );
+                        })}
                       </select>
                     </div>
                   )}
