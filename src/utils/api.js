@@ -122,6 +122,7 @@ export const api = {
   },
   createCadAiJob: (payload) => request('/cad-ai/jobs', { method: 'POST', body: JSON.stringify(payload) }),
   pushCadAiLive: (id) => request(`/cad-ai/jobs/${id}/push-live`, { method: 'POST' }),
+  reprocessCadAiJob: (id) => request(`/cad-ai/jobs/${id}/reprocess`, { method: 'POST' }),
   markCadAiDrawn: (id) => request(`/cad-ai/jobs/${id}/mark-drawn`, { method: 'POST' }),
   deleteCadAiJob: (id) => request(`/cad-ai/jobs/${id}`, { method: 'DELETE' }),
   getCadAiDxfUrl: (id) => `${BASE_URL}/cad-ai/jobs/${id}/export.dxf`,

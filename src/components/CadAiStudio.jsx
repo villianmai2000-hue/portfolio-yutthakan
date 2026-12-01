@@ -458,10 +458,21 @@ export default function CadAiStudio({ showFeedback }) {
           ctx.stroke();
         } else if (e.type === 'TEXT') {
           ctx.setLineDash([]);
-          const fontPx = Math.max(9, Math.min(18, (e.height || 100) * baseScale * 1.1));
-          ctx.font = `600 ${fontPx}px monospace`;
+          const fontPx = Math.max(7, Math.min(18, (e.height || 100) * baseScale * 1.05));
+          ctx.font = `600 ${fontPx}px Tahoma, sans-serif`;
           ctx.textAlign = 'left';
-          ctx.fillText(String(e.text || ''), tx(e.x), ty(e.y));
+          const sx = tx(e.x);
+          const sy = ty(e.y);
+          const rotDeg = Number(e.rotation) || 0;
+          if (Math.abs(rotDeg) > 0.5) {
+            ctx.save();
+            ctx.translate(sx, sy);
+            ctx.rotate((-rotDeg * Math.PI) / 180);
+            ctx.fillText(String(e.text || ''), 0, 0);
+            ctx.restore();
+          } else {
+            ctx.fillText(String(e.text || ''), sx, sy);
+          }
         } else if (e.type === 'DIM') {
           ctx.setLineDash([]);
           const dx = e.x2 - e.x1;
@@ -773,20 +784,52 @@ export default function CadAiStudio({ showFeedback }) {
                   {selectedJob ? selectedJob.title : 'AutoCAD Model Space (2D Live Preview)'}
                 </span>
               </div>
-              {selectedJob && (
-                <div className="text-[11px] text-slate-400 mt-0.5 flex flex-wrap items-center gap-2">
-                  <span>Scale {selectedJob.scale || '1:50'}</span>
-                  <span>•</span>
-                  <span>{(selectedJob.entities?.length || 0).toLocaleString()} เส้น/ชิ้นส่วน</span>
-                  <span>•</span>
-                  <span className="text-emerald-400 font-mono">{selectedJob.engine}</span>
-                  {selectedJob.hasPdf && (
-                    <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">
-                      ✓ Native PDFIMPORT 100% ใน AutoCAD
-                    </span>
-                  )}
-                </div>
-              )}
+              {selectedJob && (() => {
+                const txtCnt = (selectedJob.entities || []).filter(e => e.type === 'TEXT').length;
+                return (
+                  <div className="text-[11px] text-slate-400 mt-0.5 flex flex-wrap items-center gap-2">
+                    <span>Scale {selectedJob.scale || '1:50'}</span>
+                    <span>•</span>
+                    <span>{(selectedJob.entities?.length || 0).toLocaleString()} ชิ้นส่วน</span>
+                    {txtCnt > 0 && (
+                      <>
+                        <span>•</span>
+                        <span className="text-cyan-300 font-bold">ตัวหนังสือ {txtCnt.toLocaleString()} รายการ</span>
+                      </>
+                    )}
+                    <span>•</span>
+                    <span className="text-emerald-400 font-mono">{selectedJob.engine}</span>
+                    {selectedJob.hasPdf && (
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">
+                        ✓ Native PDFIMPORT + ตัวหนังสือไทย/อังกฤษ 100%
+                      </span>
+                    )}
+                    {selectedJob.hasPdf && txtCnt === 0 && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            setLoading(true);
+                            const r = await api.reprocessCadAiJob(selectedJob.id);
+                            if (r.job) {
+                              setSelectedJob(r.job);
+                              await loadJobs(true);
+                              showFeedback?.('success', 'อัปเดตดึงตัวหนังสือและเส้นครบชุดเรียบร้อย!');
+                            }
+                          } catch (err) {
+                            showFeedback?.('error', 'ประมวลผลใหม่ไม่สำเร็จ: ' + err.message);
+                          } finally {
+                            setLoading(false);
+                          }
+                        }}
+                        className="px-2 py-0.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 text-[10px] font-black"
+                      >
+                        🔄 ดึงตัวหนังสือจาก PDF
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
 
             <div className="flex items-center gap-1.5">

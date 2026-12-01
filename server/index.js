@@ -1251,12 +1251,57 @@ app.delete('/api/cad-ai/jobs/:id', async (req, res) => {
   }
 });
 
-// Export DXF
+// Helper: for PDF jobs, extract full high-detail geometry (up to 30,000 vectors + 100% of Thai/English texts) for DXF/LSP export
+async function resolveFullJobForExport(job) {
+  if (!job || !job.hasPdf) return job;
+  try {
+    const file = await DataService.getCadAiSourceFile(job.id);
+    if (file && file.buffer) {
+      const scaleNum = parseInt(String(job.scale || '1:100').split(':')[1], 10) || 100;
+      const fullRes = extractVectorsFromPdfBuffer(file.buffer, scaleNum, {
+        maxVectors: 30000,
+        maxRawEntities: 60000,
+        timeBudgetMs: 6000
+      });
+      if (fullRes.success && fullRes.entities.length > 0) {
+        return { ...job, entities: fullRes.entities, layers: DEFAULT_CAD_LAYERS };
+      }
+    }
+  } catch (e) {
+    console.warn('Full PDF export fallback to stored entities:', e.message);
+  }
+  return job;
+}
+
+// Reprocess an existing PDF job to refresh vectors + all decoded Thai/English texts
+app.post('/api/cad-ai/jobs/:id/reprocess', async (req, res) => {
+  try {
+    const job = await DataService.getCadAiJobById(req.params.id);
+    if (!job) return res.status(404).json({ error: 'ไม่พบงาน CAD นี้' });
+    if (!job.hasPdf) return res.json({ success: true, job });
+    const file = await DataService.getCadAiSourceFile(job.id);
+    if (!file || !file.buffer) return res.status(404).json({ error: 'ไม่พบไฟล์ PDF ต้นฉบับ' });
+    const scaleNum = parseInt(String(job.scale || '1:100').split(':')[1], 10) || 100;
+    const pdfVec = extractVectorsFromPdfBuffer(file.buffer, scaleNum, { maxVectors: 8000, timeBudgetMs: 3500 });
+    const updated = await DataService.updateCadAiJob(job.id, {
+      entities: pdfVec.entities,
+      summary: pdfVec.message,
+      status: 'queued',
+      livePushId: Date.now()
+    });
+    res.json({ success: true, job: updated });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Export DXF (Full High-Detail + Thai/English Unicode Text!)
 app.get('/api/cad-ai/jobs/:id/export.dxf', async (req, res) => {
   try {
     const job = await DataService.getCadAiJobById(req.params.id);
     if (!job) return res.status(404).send('Not found');
-    const dxf = generateDxf(job);
+    const fullJob = await resolveFullJobForExport(job);
+    const dxf = generateDxf(fullJob);
     res.setHeader('Content-Type', 'application/dxf; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="cad_${job.id}.dxf"`);
     res.send(dxf);
@@ -1265,13 +1310,14 @@ app.get('/api/cad-ai/jobs/:id/export.dxf', async (req, res) => {
   }
 });
 
-// Export AutoLISP (.lsp)
+// Export AutoLISP (.lsp) (Full High-Detail + Thai/English Unicode Text!)
 app.get('/api/cad-ai/jobs/:id/export.lsp', async (req, res) => {
   try {
     const job = await DataService.getCadAiJobById(req.params.id);
     if (!job) return res.status(404).send('; Not found');
+    const fullJob = await resolveFullJobForExport(job);
     const autoExec = req.query.auto === '1';
-    const lsp = generateAutoLisp(job, { autoExecute: autoExec });
+    const lsp = generateAutoLisp(fullJob, { autoExecute: autoExec });
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="cad_${job.id}.lsp"`);
     res.send(lsp);
@@ -1285,7 +1331,8 @@ app.get('/api/cad-ai/jobs/:id/export.scr', async (req, res) => {
   try {
     const job = await DataService.getCadAiJobById(req.params.id);
     if (!job) return res.status(404).send('; Not found');
-    const scr = generateAutoCadScript(job);
+    const fullJob = await resolveFullJobForExport(job);
+    const scr = generateAutoCadScript(fullJob);
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="cad_${job.id}.scr"`);
     res.send(scr);
@@ -1348,7 +1395,8 @@ app.get('/api/cad-ai/live/latest.lsp', async (req, res) => {
       return res.send('(princ "\\n[AI CAD] ยังไม่มีงานในคิวบนหน้าเว็บ กรุณาอัปโหลด PDF/รูปภาพในแท็บ AI เขียนแบบ AutoCAD ก่อน\\n")(princ)');
     }
     const autoExec = req.query.auto === '1';
-    const lsp = generateAutoLisp(job, { autoExecute: autoExec });
+    const fullJob = await resolveFullJobForExport(job);
+    const lsp = generateAutoLisp(fullJob, { autoExecute: autoExec });
     res.send(lsp);
   } catch (err) {
     res.status(500).send(`(princ "\\n[AI CAD Error] ${err.message}\\n")(princ)`);

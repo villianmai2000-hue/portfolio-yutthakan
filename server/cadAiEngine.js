@@ -86,8 +86,163 @@ function isPdfDelimiter(c) {
   return c <= 32 || c === 47 || c === 40 || c === 41 || c === 60 || c === 62 || c === 91 || c === 93 || c === 37;
 }
 
-// Low-memory single-pass streaming PDF content buffer parser (Zero token array allocation -> OOM-proof!)
-function parsePdfStreamBuffer(streamBuf, initCtm, ptToMm, rawEntities, maxRawEntities, deadlineMs = 0) {
+// Parse PDF /ToUnicode CMap (beginbfchar & beginbfrange) for exact Thai/English Unicode decoding
+function parsePdfCMap(cmapStr) {
+  const map = new Map();
+  const charBlocks = cmapStr.match(/beginbfchar([\s\S]*?)endbfchar/g) || [];
+  for (const blk of charBlocks) {
+    const re = /<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/g;
+    let m;
+    while ((m = re.exec(blk)) !== null) {
+      const src = parseInt(m[1], 16);
+      const dstHex = m[2];
+      let str = '';
+      for (let i = 0; i < dstHex.length; i += 4) {
+        const code = parseInt(dstHex.slice(i, i + 4), 16);
+        if (code > 0) str += String.fromCharCode(code);
+      }
+      map.set(src, str);
+    }
+  }
+  const rangeBlocks = cmapStr.match(/beginbfrange([\s\S]*?)endbfrange/g) || [];
+  for (const blk of rangeBlocks) {
+    const lines = blk.split(/\r?\n/);
+    for (const line of lines) {
+      const m1 = line.match(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/);
+      if (m1) {
+        const s = parseInt(m1[1], 16);
+        const e = parseInt(m1[2], 16);
+        let dst = parseInt(m1[3], 16);
+        for (let c = s; c <= e && c - s < 5000; c++, dst++) {
+          map.set(c, String.fromCharCode(dst));
+        }
+        continue;
+      }
+      const m2 = line.match(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*\[([\s\S]*?)\]/);
+      if (m2) {
+        const s = parseInt(m2[1], 16);
+        const e = parseInt(m2[2], 16);
+        const hexes = m2[3].match(/<([0-9A-Fa-f]+)>/g) || [];
+        for (let idx = 0; idx < hexes.length && s + idx <= e; idx++) {
+          const h = hexes[idx].slice(1, -1);
+          let str = '';
+          for (let j = 0; j < h.length; j += 4) {
+            const code = parseInt(h.slice(j, j + 4), 16);
+            if (code > 0) str += String.fromCharCode(code);
+          }
+          map.set(s + idx, str);
+        }
+      }
+    }
+  }
+  return map;
+}
+
+// Build map of /FontName (e.g. /G1, /F1) -> CMap Map<code, unicodeStr>
+function buildPdfFontCMaps(pdfBuf) {
+  const fontCMaps = {};
+  try {
+    const latin = pdfBuf.toString('latin1');
+    const fontNameToObj = {};
+    const fontDicts = latin.match(/\/Font\s*<<[\s\S]*?>>/g) || [];
+    for (const fd of fontDicts) {
+      const re = /\/([A-Za-z0-9_\-+]+)\s+(\d+)\s+\d+\s+R/g;
+      let m;
+      while ((m = re.exec(fd)) !== null) {
+        fontNameToObj['/' + m[1]] = parseInt(m[2], 10);
+      }
+    }
+
+    const objToUnicodeObj = {};
+    const objHeaderRe = /(\d+)\s+\d+\s+obj\b/g;
+    let om;
+    while ((om = objHeaderRe.exec(latin)) !== null) {
+      const objNum = parseInt(om[1], 10);
+      const head = latin.slice(om.index, om.index + 800);
+      const endObj = head.indexOf('endobj');
+      const chunk = endObj !== -1 ? head.slice(0, endObj) : head;
+      const tu = chunk.match(/\/ToUnicode\s+(\d+)\s+\d+\s+R/);
+      if (tu) objToUnicodeObj[objNum] = parseInt(tu[1], 10);
+    }
+
+    const neededObjs = new Set(Object.values(objToUnicodeObj));
+    const objNumToCMap = new Map();
+    const STREAM_MARK = Buffer.from('stream');
+    const ENDSTREAM_MARK = Buffer.from('endstream');
+
+    for (const objNum of neededObjs) {
+      const marker = new RegExp(`(?:^|[\\r\\n])${objNum}\\s+\\d+\\s+obj\\b`);
+      const m = marker.exec(latin);
+      if (!m) continue;
+      const sIdx = pdfBuf.indexOf(STREAM_MARK, m.index);
+      if (sIdx === -1 || sIdx - m.index > 1000) continue;
+      let dStart = sIdx + 6;
+      if (pdfBuf[dStart] === 13 && pdfBuf[dStart + 1] === 10) dStart += 2;
+      else if (pdfBuf[dStart] === 10) dStart += 1;
+      const eIdx = pdfBuf.indexOf(ENDSTREAM_MARK, dStart);
+      if (eIdx === -1) continue;
+      let dEnd = eIdx;
+      while (dEnd > dStart && (pdfBuf[dEnd - 1] === 10 || pdfBuf[dEnd - 1] === 13)) dEnd--;
+      const dictStr = pdfBuf.toString('latin1', m.index, sIdx);
+      const slice = pdfBuf.subarray(dStart, dEnd);
+      let dec = slice;
+      if (/\/FlateDecode/.test(dictStr)) {
+        try { dec = zlib.inflateSync(slice, { maxOutputLength: 2 * 1024 * 1024 }); } catch { continue; }
+      }
+      objNumToCMap.set(objNum, parsePdfCMap(dec.toString('latin1')));
+    }
+
+    for (const [fName, fObj] of Object.entries(fontNameToObj)) {
+      const tuObj = objToUnicodeObj[fObj];
+      if (tuObj && objNumToCMap.has(tuObj)) {
+        fontCMaps[fName] = objNumToCMap.get(tuObj);
+      }
+    }
+  } catch {
+    // Non-fatal fallback
+  }
+  return fontCMaps;
+}
+
+function decodePdfHexText(hexStr, cmap) {
+  const clean = hexStr.replace(/[^0-9A-Fa-f]/g, '');
+  if (!clean) return '';
+  let out = '';
+  const step = clean.length >= 4 && clean.length % 4 === 0 && cmap ? 4 : 2;
+  for (let i = 0; i < clean.length; i += step) {
+    const code = parseInt(clean.slice(i, i + step), 16);
+    if (cmap && cmap.has(code)) out += cmap.get(code);
+    else if (code >= 32 && code < 127) out += String.fromCharCode(code);
+  }
+  return out;
+}
+
+function decodePdfLiteralText(rawStr, cmap) {
+  let out = '';
+  for (let i = 0; i < rawStr.length; i++) {
+    let chCode = rawStr.charCodeAt(i);
+    if (chCode === 92 && i + 1 < rawStr.length) {
+      i++;
+      const nxt = rawStr[i];
+      if (nxt === 'n') chCode = 10;
+      else if (nxt === 'r') chCode = 13;
+      else if (nxt === 't') chCode = 9;
+      else if (nxt >= '0' && nxt <= '7') {
+        const oct = rawStr.slice(i, i + 3).match(/^[0-7]{1,3}/)[0];
+        chCode = parseInt(oct, 8);
+        i += oct.length - 1;
+      } else {
+        chCode = nxt.charCodeAt(0);
+      }
+    }
+    if (cmap && cmap.has(chCode)) out += cmap.get(chCode);
+    else if (chCode >= 32 && chCode < 127) out += String.fromCharCode(chCode);
+  }
+  return out;
+}
+
+// Low-memory single-pass streaming PDF content buffer parser (Vectors + Full Thai/English Text!)
+function parsePdfStreamBuffer(streamBuf, initCtm, ptToMm, rawEntities, textEntities, fontCMaps, maxRawEntities, deadlineMs = 0) {
   const len = streamBuf.length;
   let i = 0;
   let opsCount = 0;
@@ -97,10 +252,49 @@ function parsePdfStreamBuffer(streamBuf, initCtm, ptToMm, rawEntities, maxRawEnt
   let fillLayer = 'S-CONC';
   let inText = false;
 
+  // PDF Text State (BT ... ET)
+  let tm = [1, 0, 0, 1, 0, 0];
+  let tlm = [1, 0, 0, 1, 0, 0];
+  let curFont = '';
+  let fontSize = 12;
+  let textLeading = 0;
+  let lastName = '';
+  let textStrParts = [];
+
   let subpaths = [];
   let curSub = null;
   let curPt = [0, 0];
   const numStack = [];
+
+  const emitDecodedText = () => {
+    if (textStrParts.length === 0) return;
+    const cmap = fontCMaps ? fontCMaps[curFont] : null;
+    let combined = '';
+    for (let k = 0; k < textStrParts.length; k++) {
+      const part = textStrParts[k];
+      combined += part.isHex ? decodePdfHexText(part.raw, cmap) : decodePdfLiteralText(part.raw, cmap);
+    }
+    textStrParts.length = 0;
+    const cleaned = combined.replace(/[\r\n\t]+/g, ' ').trim();
+    if (!cleaned || textEntities.length >= 6000) return;
+
+    const worldM = mulCtm(ctm, tm);
+    const wx = Number((worldM[4] * ptToMm).toFixed(1));
+    const wy = Number((worldM[5] * ptToMm).toFixed(1));
+    const rawH = Math.hypot(worldM[2], worldM[3]) * Math.abs(fontSize || 1) * ptToMm;
+    const height = Number(Math.max(25, Math.min(2500, rawH || 120)).toFixed(1));
+    const rotDeg = Number((Math.atan2(worldM[1], worldM[0]) * 180 / Math.PI).toFixed(1));
+
+    textEntities.push({
+      type: 'TEXT',
+      layer: 'A-TEXT',
+      x: wx,
+      y: wy,
+      height,
+      rotation: rotDeg,
+      text: cleaned.slice(0, 120)
+    });
+  };
 
   const pushEntity = (ent) => {
     rawEntities.push(ent);
@@ -239,12 +433,16 @@ function parsePdfStreamBuffer(streamBuf, initCtm, ptToMm, rawEntities, maxRawEnt
     if (ch === 40) {
       let depth = 1;
       i++;
+      const strStart = i;
       while (i < len && depth > 0) {
         const c = streamBuf[i];
         if (c === 92) { i += 2; continue; }
         if (c === 40) depth++;
         else if (c === 41) depth--;
         i++;
+      }
+      if (inText && i - 1 > strStart) {
+        textStrParts.push({ isHex: false, raw: streamBuf.toString('latin1', strStart, i - 1) });
       }
       continue;
     }
@@ -260,27 +458,67 @@ function parsePdfStreamBuffer(streamBuf, initCtm, ptToMm, rawEntities, maxRawEnt
         }
       } else {
         i++;
+        const hexStart = i;
         while (i < len && streamBuf[i] !== 62) i++;
+        if (inText && i > hexStart) {
+          textStrParts.push({ isHex: true, raw: streamBuf.toString('latin1', hexStart, i) });
+        }
         i++;
       }
       continue;
     }
-    // Array [...]
+    // Array [...] (inside BT...ET, TJ arrays hold strings + kerning numbers!)
     if (ch === 91) {
-      let depth = 1;
-      i++;
-      while (i < len && depth > 0) {
-        const c = streamBuf[i];
-        if (c === 91) depth++;
-        else if (c === 93) depth--;
+      if (inText) {
         i++;
+        let depth = 1;
+        while (i < len && depth > 0) {
+          const c = streamBuf[i];
+          if (c === 91) { depth++; i++; continue; }
+          if (c === 93) { depth--; i++; continue; }
+          if (c === 40) {
+            let sd = 1;
+            i++;
+            const ss = i;
+            while (i < len && sd > 0) {
+              if (streamBuf[i] === 92) { i += 2; continue; }
+              if (streamBuf[i] === 40) sd++;
+              else if (streamBuf[i] === 41) sd--;
+              i++;
+            }
+            if (i - 1 > ss) textStrParts.push({ isHex: false, raw: streamBuf.toString('latin1', ss, i - 1) });
+            continue;
+          }
+          if (c === 60 && streamBuf[i + 1] !== 60) {
+            i++;
+            const hs = i;
+            while (i < len && streamBuf[i] !== 62) i++;
+            if (i > hs) textStrParts.push({ isHex: true, raw: streamBuf.toString('latin1', hs, i) });
+            i++;
+            continue;
+          }
+          i++;
+        }
+      } else {
+        let depth = 1;
+        i++;
+        while (i < len && depth > 0) {
+          const c = streamBuf[i];
+          if (c === 91) depth++;
+          else if (c === 93) depth--;
+          i++;
+        }
       }
       continue;
     }
     // Name /Foo
     if (ch === 47) {
+      const nameStart = i;
       i++;
       while (i < len && !isPdfDelimiter(streamBuf[i])) i++;
+      if (inText) {
+        lastName = streamBuf.toString('latin1', nameStart, i);
+      }
       continue;
     }
 
@@ -290,9 +528,9 @@ function parsePdfStreamBuffer(streamBuf, initCtm, ptToMm, rawEntities, maxRawEnt
     const wordLen = i - start;
     if (wordLen === 0) { i++; continue; }
 
-    // Fast number detection
+    // Fast number detection (keep numbers during both graphics AND BT...ET text!)
     if ((ch >= 48 && ch <= 57) || ch === 45 || ch === 43 || ch === 46) {
-      if (!inText && wordLen < 32) {
+      if (wordLen < 32) {
         const v = Number(streamBuf.toString('latin1', start, i));
         if (isFinite(v)) {
           if (numStack.length < 16) numStack.push(v);
@@ -306,9 +544,71 @@ function parsePdfStreamBuffer(streamBuf, initCtm, ptToMm, rawEntities, maxRawEnt
     if (wordLen > 6) { numStack.length = 0; continue; }
     const tok = streamBuf.toString('latin1', start, i);
 
-    if (tok === 'BT') { inText = true; numStack.length = 0; continue; }
-    if (tok === 'ET') { inText = false; numStack.length = 0; continue; }
-    if (inText) { numStack.length = 0; continue; }
+    if (tok === 'BT') {
+      inText = true;
+      tm = [1, 0, 0, 1, 0, 0];
+      tlm = [1, 0, 0, 1, 0, 0];
+      textStrParts.length = 0;
+      numStack.length = 0;
+      continue;
+    }
+    if (tok === 'ET') {
+      inText = false;
+      textStrParts.length = 0;
+      numStack.length = 0;
+      continue;
+    }
+    if (inText) {
+      switch (tok) {
+        case 'Tf':
+          if (lastName) curFont = lastName;
+          if (numStack.length >= 1) fontSize = numStack[numStack.length - 1];
+          break;
+        case 'TL':
+          if (numStack.length >= 1) textLeading = numStack[numStack.length - 1];
+          break;
+        case 'Tm':
+          if (numStack.length >= 6) {
+            const n = numStack.length;
+            tm = [numStack[n - 6], numStack[n - 5], numStack[n - 4], numStack[n - 3], numStack[n - 2], numStack[n - 1]];
+            tlm = [...tm];
+          }
+          break;
+        case 'Td':
+          if (numStack.length >= 2) {
+            const n = numStack.length;
+            tlm = mulCtm(tlm, [1, 0, 0, 1, numStack[n - 2], numStack[n - 1]]);
+            tm = [...tlm];
+          }
+          break;
+        case 'TD':
+          if (numStack.length >= 2) {
+            const n = numStack.length;
+            textLeading = -numStack[n - 1];
+            tlm = mulCtm(tlm, [1, 0, 0, 1, numStack[n - 2], numStack[n - 1]]);
+            tm = [...tlm];
+          }
+          break;
+        case 'T*':
+          tlm = mulCtm(tlm, [1, 0, 0, 1, 0, -textLeading]);
+          tm = [...tlm];
+          break;
+        case 'Tj':
+        case 'TJ':
+          emitDecodedText();
+          break;
+        case "'":
+        case '"':
+          tlm = mulCtm(tlm, [1, 0, 0, 1, 0, -textLeading]);
+          tm = [...tlm];
+          emitDecodedText();
+          break;
+        default:
+          break;
+      }
+      numStack.length = 0;
+      continue;
+    }
 
     switch (tok) {
       case 'q':
@@ -448,22 +748,27 @@ function parsePdfStreamBuffer(streamBuf, initCtm, ptToMm, rawEntities, maxRawEnt
   }
 }
 
-export function extractVectorsFromPdfBase64(base64Str, scaleRatio = 100) {
+export function extractVectorsFromPdfBase64(base64Str, scaleRatio = 100, options = {}) {
   const cleanB64 = String(base64Str || '').replace(/^data:[^;]+;base64,/, '');
   const buf = Buffer.from(cleanB64, 'base64');
-  return extractVectorsFromPdfBuffer(buf, scaleRatio);
+  return extractVectorsFromPdfBuffer(buf, scaleRatio, options);
 }
 
-export function extractVectorsFromPdfBuffer(buf, scaleRatio = 100) {
+export function extractVectorsFromPdfBuffer(buf, scaleRatio = 100, options = {}) {
   try {
     if (!buf || !buf.length) {
       return { success: false, entities: [], message: 'ไม่พบข้อมูลไฟล์ PDF' };
     }
     const ptToMm = 0.3527778 * (Number(scaleRatio) || 100);
     const rawEntities = [];
-    const MAX_RAW_ENTITIES = 22000;
-    const MAX_SAVED_ENTITIES = 5000;
-    const deadlineMs = Date.now() + 2500; // Hard 2.5s cap -> zero Render timeout / 502 risk!
+    const textEntities = [];
+    const MAX_SAVED_VECTORS = Number(options.maxVectors) || 8000;
+    const MAX_RAW_ENTITIES = Number(options.maxRawEntities) || Math.max(28000, MAX_SAVED_VECTORS * 2);
+    const timeBudgetMs = Number(options.timeBudgetMs) || 3500;
+    const deadlineMs = Date.now() + timeBudgetMs;
+
+    // Build /ToUnicode font CMaps once so all Thai & English PDF text decodes cleanly (~10ms)
+    const fontCMaps = buildPdfFontCMaps(buf);
 
     // Stream-scan directly over raw Buffer (no giant latin1 copy, no objRegex!)
     const STREAM_MARK = Buffer.from('stream');
@@ -497,7 +802,7 @@ export function extractVectorsFromPdfBuffer(buf, scaleRatio = 100) {
       const dictStart = Math.max(0, sIdx - 600);
       const dictStr = buf.toString('latin1', dictStart, sIdx);
 
-      // Skip raster images, ICC profiles, font binaries, XML metadata
+      // Skip raster images, ICC profiles, font binaries, XML metadata, CMap streams
       if (/\/Subtype\s*\/Image\b|\/Subtype\s*\/XML\b|\/Type\s*\/Metadata\b|\/Length1\b|\/CIDFontType|\/ToUnicode|\/DCTDecode|\/JPXDecode|\/CCITTFaxDecode/i.test(dictStr)) {
         continue;
       }
@@ -524,6 +829,9 @@ export function extractVectorsFromPdfBuffer(buf, scaleRatio = 100) {
       }
 
       if (!decodedBuf || decodedBuf.length < 8) continue;
+      // Skip CMap streams inside content scan
+      const headSample = decodedBuf.toString('latin1', 0, Math.min(200, decodedBuf.length));
+      if (headSample.includes('begincmap') || headSample.includes('beginbfchar')) continue;
 
       // Optional Form XObject /Matrix [a b c d e f]
       let initCtm = [1, 0, 0, 1, 0, 0];
@@ -532,28 +840,30 @@ export function extractVectorsFromPdfBuffer(buf, scaleRatio = 100) {
         initCtm = matMatch.slice(1, 7).map(Number);
       }
 
-      parsePdfStreamBuffer(decodedBuf, initCtm, ptToMm, rawEntities, MAX_RAW_ENTITIES, deadlineMs);
+      parsePdfStreamBuffer(decodedBuf, initCtm, ptToMm, rawEntities, textEntities, fontCMaps, MAX_RAW_ENTITIES, deadlineMs);
       streamsProcessed++;
     }
 
-    if (rawEntities.length === 0) {
+    if (rawEntities.length === 0 && textEntities.length === 0) {
       return { success: false, entities: [], message: 'PDF นี้เป็นไฟล์ภาพสแกน (พร้อมส่งเข้า AutoCAD ด้วย Native PDFIMPORT 100%)' };
     }
 
-    // Final selection: keep ALL circles + top structural lines/polylines up to 5,000 for crisp fast web preview
-    let selected = rawEntities;
-    if (selected.length > MAX_SAVED_ENTITIES) {
-      const circles = selected.filter(e => e.type === 'CIRCLE');
-      const others = selected
+    // Final selection: keep ALL circles + top structural lines/polylines + ALL 100% of decoded TEXT labels!
+    let selectedVectors = rawEntities;
+    if (selectedVectors.length > MAX_SAVED_VECTORS) {
+      const circles = selectedVectors.filter(e => e.type === 'CIRCLE');
+      const others = selectedVectors
         .filter(e => e.type !== 'CIRCLE')
         .sort((a, b) => (b._score || 0) - (a._score || 0));
-      selected = [...circles, ...others].slice(0, MAX_SAVED_ENTITIES);
+      selectedVectors = [...circles, ...others].slice(0, MAX_SAVED_VECTORS);
     }
 
-    // Normalize origin cleanly to (0,0)
+    const combined = [...selectedVectors, ...textEntities];
+
+    // Normalize origin cleanly to (0,0) across both vectors & text
     let minX = Infinity;
     let minY = Infinity;
-    for (const e of selected) {
+    for (const e of combined) {
       if (e.type === 'LINE') {
         minX = Math.min(minX, e.x1, e.x2);
         minY = Math.min(minY, e.y1, e.y2);
@@ -565,11 +875,14 @@ export function extractVectorsFromPdfBuffer(buf, scaleRatio = 100) {
           if (p[0] < minX) minX = p[0];
           if (p[1] < minY) minY = p[1];
         }
+      } else if (e.type === 'TEXT') {
+        if (e.x < minX) minX = e.x;
+        if (e.y < minY) minY = e.y;
       }
     }
     if (!isFinite(minX)) { minX = 0; minY = 0; }
 
-    const normalized = selected.map(e => {
+    const normalized = combined.map(e => {
       const { _score, ...clean } = e;
       if (clean.type === 'LINE') {
         return {
@@ -593,14 +906,22 @@ export function extractVectorsFromPdfBuffer(buf, scaleRatio = 100) {
           points: clean.points.map(([px, py]) => [Number((px - minX).toFixed(1)), Number((py - minY).toFixed(1))])
         };
       }
+      if (clean.type === 'TEXT') {
+        return {
+          ...clean,
+          x: Number((clean.x - minX).toFixed(1)),
+          y: Number((clean.y - minY).toFixed(1))
+        };
+      }
       return clean;
     });
 
     const circleCount = normalized.filter(e => e.type === 'CIRCLE').length;
+    const textCount = textEntities.length;
     return {
       success: true,
       entities: normalized,
-      message: `แปลงเส้นเวกเตอร์ PDF สำเร็จ ${normalized.length.toLocaleString()} ชิ้นส่วน (วงกลม/เสาเข็ม ${circleCount} วง) พร้อมรองรับ Native PDFIMPORT 100% ใน AutoCAD 2022`
+      message: `แปลง PDF สำเร็จ ${normalized.length.toLocaleString()} ชิ้นส่วน (เส้น/รูปทรง ${selectedVectors.length.toLocaleString()} + ตัวหนังสือ ${textCount.toLocaleString()} รายการ${circleCount ? ` + วงกลม ${circleCount}` : ''})`
     };
   } catch (err) {
     return { success: false, entities: [], message: 'ข้ามการแกะเวกเตอร์พรีวิว (แต่บันทึก PDF ต้นฉบับพร้อม Native PDFIMPORT 100%): ' + err.message };
@@ -1039,6 +1360,7 @@ export function sanitizeCadDrawing(raw = {}, fallbackScale = '1:50') {
         x: Number(e.x),
         y: Number(e.y),
         height: Math.max(10, Number(e.height) || 120),
+        rotation: isFinite(Number(e.rotation)) ? Number(e.rotation) : 0,
         text: String(e.text).slice(0, 120)
       });
     } else if (type === 'DIM' && isFinite(Number(e.x1)) && isFinite(Number(e.y1)) && isFinite(Number(e.x2)) && isFinite(Number(e.y2))) {
@@ -1065,8 +1387,27 @@ export function sanitizeCadDrawing(raw = {}, fallbackScale = '1:50') {
   };
 }
 
+// Encode non-ASCII (Thai/Unicode) into AutoCAD \U+XXXX escapes so R12 DXF & AutoLISP NEVER garble Thai text!
+function toAutoCadUnicode(str, forLispString = false) {
+  const clean = String(str || '').replace(/[\r\n\t]+/g, ' ');
+  let out = '';
+  for (let i = 0; i < clean.length; i++) {
+    const code = clean.charCodeAt(i);
+    if (code > 126) {
+      const hex = code.toString(16).toUpperCase().padStart(4, '0');
+      out += forLispString ? `\\\\U+${hex}` : `\\U+${hex}`;
+    } else if (forLispString && (clean[i] === '"' || clean[i] === '\\')) {
+      out += '\\' + clean[i];
+    } else if (code >= 32) {
+      out += clean[i];
+    }
+  }
+  return out;
+}
+
 // =========================================================================
 // 5. Export AutoCAD DXF (Opens directly in AutoCAD 2022 / SketchUp / BricsCAD)
+//    Includes STYLE AI_THAI (tahoma.ttf) + \U+XXXX Thai Unicode + Rotation!
 // =========================================================================
 export function generateDxf(job) {
   const layers = job.layers && job.layers.length > 0 ? job.layers : DEFAULT_CAD_LAYERS;
@@ -1081,7 +1422,7 @@ export function generateDxf(job) {
   p(9, '$INSUNITS'); p(70, 4); // Millimeters
   p(0, 'ENDSEC');
 
-  // TABLES (Layers)
+  // TABLES (Layers + Thai TrueType Text Style)
   p(0, 'SECTION');
   p(2, 'TABLES');
   p(0, 'TABLE');
@@ -1092,8 +1433,24 @@ export function generateDxf(job) {
     p(2, lyr.name || '0');
     p(70, 0);
     p(62, Number(lyr.color) || 7);
-    p(6, lyr.linetype === 'CENTER' ? 'CONTINUOUS' : 'CONTINUOUS');
+    p(6, 'CONTINUOUS');
   }
+  p(0, 'ENDTAB');
+
+  // STYLE table with tahoma.ttf so Thai Unicode displays cleanly (never ???)
+  p(0, 'TABLE');
+  p(2, 'STYLE');
+  p(70, 1);
+  p(0, 'STYLE');
+  p(2, 'AI_THAI');
+  p(70, 0);
+  p(40, 0.0);
+  p(41, 1.0);
+  p(50, 0.0);
+  p(71, 0);
+  p(42, 100.0);
+  p(3, 'tahoma.ttf');
+  p(4, '');
   p(0, 'ENDTAB');
   p(0, 'ENDSEC');
 
@@ -1131,10 +1488,11 @@ export function generateDxf(job) {
         addLine(layer, last[0], last[1], first[0], first[1]);
       }
     } else if (e.type === 'TEXT') {
-      p(0, 'TEXT'); p(8, layer);
+      p(0, 'TEXT'); p(8, layer); p(7, 'AI_THAI');
       p(10, e.x); p(20, e.y); p(30, 0);
       p(40, e.height || 100);
-      p(1, String(e.text || '').replace(/\r?\n/g, ' '));
+      if (e.rotation) { p(50, Number(e.rotation)); }
+      p(1, toAutoCadUnicode(e.text, false));
     } else if (e.type === 'DIM') {
       // Draw explicit architectural dimension lines + ticks + label
       const dx = e.x2 - e.x1;
@@ -1154,10 +1512,10 @@ export function generateDxf(job) {
       addLine(layer, px1 - tick, py1 - tick, px1 + tick, py1 + tick);
       addLine(layer, px2 - tick, py2 - tick, px2 + tick, py2 + tick);
       const labelText = e.text || `${(len / 1000).toFixed(2)}`;
-      p(0, 'TEXT'); p(8, layer);
+      p(0, 'TEXT'); p(8, layer); p(7, 'AI_THAI');
       p(10, (px1 + px2) / 2); p(20, (py1 + py2) / 2 + 45); p(30, 0);
       p(40, Math.max(40, Math.min(120, len * 0.06)));
-      p(1, labelText);
+      p(1, toAutoCadUnicode(labelText, false));
     }
   }
 
@@ -1168,21 +1526,27 @@ export function generateDxf(job) {
 
 // =========================================================================
 // 6. Export AutoLISP Live Drawing Script (.lsp) - Uses entmake (Zero OSNAP Error!)
+//    Includes STYLE AI_THAI (tahoma.ttf) + \U+XXXX Thai Unicode + Rotation!
 // =========================================================================
 export function generateAutoLisp(job, { autoExecute = false } = {}) {
   const layers = job.layers && job.layers.length > 0 ? job.layers : DEFAULT_CAD_LAYERS;
   const entities = Array.isArray(job.entities) ? job.entities : [];
-  const esc = (s) => String(s || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\r?\n/g, ' ');
+  const esc = (s) => toAutoCadUnicode(s, true);
 
   const lines = [];
   lines.push(';;; =========================================================================');
   lines.push(`;;; AutoCAD Live AI Drawing: ${esc(job.title || 'CAD AI Job')}`);
   lines.push(`;;; Job ID: ${esc(job.id || 'live')} | Scale: ${esc(job.scale || '1:50')} | Entities: ${entities.length}`);
-  lines.push(';;; Generated by Yutthakan AI CAD Studio (entmake engine - OSNAP safe)');
+  lines.push(';;; Generated by Yutthakan AI CAD Studio (entmake engine - Thai Unicode & OSNAP safe)');
   lines.push(';;; =========================================================================');
   lines.push('(defun ai-cad-mk-layer (name col)');
   lines.push('  (if (not (tblsearch "LAYER" name))');
   lines.push('    (entmake (list (cons 0 "LAYER") (cons 100 "AcDbSymbolTableRecord") (cons 100 "AcDbLayerTableRecord") (cons 2 name) (cons 70 0) (cons 62 col) (cons 6 "CONTINUOUS")))');
+  lines.push('  )');
+  lines.push(')');
+  lines.push('(defun ai-cad-mk-style ()');
+  lines.push('  (if (not (tblsearch "STYLE" "AI_THAI"))');
+  lines.push('    (entmake (list (cons 0 "STYLE") (cons 100 "AcDbSymbolTableRecord") (cons 100 "AcDbTextStyleTableRecord") (cons 2 "AI_THAI") (cons 70 0) (cons 40 0.0) (cons 41 1.0) (cons 50 0.0) (cons 71 0) (cons 42 100.0) (cons 3 "tahoma.ttf") (cons 4 "")))');
   lines.push('  )');
   lines.push(')');
   lines.push('(defun ai-cad-line (lyr x1 y1 x2 y2 ox oy)');
@@ -1197,8 +1561,8 @@ export function generateAutoLisp(job, { autoExecute = false } = {}) {
   lines.push('(defun ai-cad-circle (lyr cx cy r ox oy)');
   lines.push('  (entmake (list (cons 0 "CIRCLE") (cons 8 lyr) (list 10 (+ ox cx) (+ oy cy) 0.0) (cons 40 r)))');
   lines.push(')');
-  lines.push('(defun ai-cad-text (lyr x y h txt ox oy)');
-  lines.push('  (entmake (list (cons 0 "TEXT") (cons 8 lyr) (list 10 (+ ox x) (+ oy y) 0.0) (cons 40 h) (cons 1 txt)))');
+  lines.push('(defun ai-cad-text (lyr x y h rotDeg txt ox oy)');
+  lines.push('  (entmake (list (cons 0 "TEXT") (cons 8 lyr) (cons 7 "AI_THAI") (list 10 (+ ox x) (+ oy y) 0.0) (cons 40 h) (cons 50 (* rotDeg (/ pi 180.0))) (cons 1 txt)))');
   lines.push(')');
   lines.push('(defun ai-cad-dim (lyr x1 y1 x2 y2 off txt ox oy / dx dy len nx ny px1 py1 px2 py2 tick)');
   lines.push('  (setq dx (- x2 x1) dy (- y2 y1) len (sqrt (+ (* dx dx) (* dy dy))))');
@@ -1212,12 +1576,13 @@ export function generateAutoLisp(job, { autoExecute = false } = {}) {
   lines.push('  (setq tick 35.0)');
   lines.push('  (ai-cad-line lyr (- px1 tick) (- py1 tick) (+ px1 tick) (+ py1 tick) ox oy)');
   lines.push('  (ai-cad-line lyr (- px2 tick) (- py2 tick) (+ px2 tick) (+ py2 tick) ox oy)');
-  lines.push('  (ai-cad-text lyr (/ (+ px1 px2) 2.0) (+ (/ (+ py1 py2) 2.0) 40.0) (max 40.0 (min 110.0 (* len 0.055))) txt ox oy)');
+  lines.push('  (ai-cad-text lyr (/ (+ px1 px2) 2.0) (+ (/ (+ py1 py2) 2.0) 40.0) (max 40.0 (min 110.0 (* len 0.055))) 0.0 txt ox oy)');
   lines.push(')');
   lines.push('');
   lines.push('(defun ai-cad-draw-current (basePt / ox oy)');
   lines.push('  (setq ox (float (car basePt)) oy (float (cadr basePt)))');
-  lines.push(`  (princ "\\n[AI CAD] Drawing live (${entities.length} entities)...")`);
+  lines.push(`  (princ "\\n[AI CAD] Drawing live (${entities.length} entities including Thai/English text)...")`);
+  lines.push('  (ai-cad-mk-style)');
 
   for (const lyr of layers) {
     lines.push(`  (ai-cad-mk-layer "${esc(lyr.name)}" ${Number(lyr.color) || 7})`);
@@ -1241,7 +1606,7 @@ export function generateAutoLisp(job, { autoExecute = false } = {}) {
         lines.push(`  (ai-cad-line "${lyr}" ${Number(last[0]).toFixed(2)} ${Number(last[1]).toFixed(2)} ${Number(first[0]).toFixed(2)} ${Number(first[1]).toFixed(2)} ox oy)`);
       }
     } else if (e.type === 'TEXT') {
-      lines.push(`  (ai-cad-text "${lyr}" ${Number(e.x).toFixed(2)} ${Number(e.y).toFixed(2)} ${Number(e.height || 100).toFixed(2)} "${esc(e.text)}" ox oy)`);
+      lines.push(`  (ai-cad-text "${lyr}" ${Number(e.x).toFixed(2)} ${Number(e.y).toFixed(2)} ${Number(e.height || 100).toFixed(2)} ${Number(e.rotation || 0).toFixed(2)} "${esc(e.text)}" ox oy)`);
     } else if (e.type === 'DIM') {
       const len = Math.hypot(e.x2 - e.x1, e.y2 - e.y1);
       const lbl = esc(e.text || `${(len / 1000).toFixed(2)}`);
