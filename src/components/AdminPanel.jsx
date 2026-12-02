@@ -217,6 +217,74 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
   const [summaryTabFilter, setSummaryTabFilter] = useState('all'); // 'all', 'rebar', 'concrete', 'beam', 'plate', 'box_c_pipe', 'pvc'
   const [showPerGroupBreakdown, setShowPerGroupBreakdown] = useState(false);
 
+  // ระบบจัดเรียง & ค้นหาตาราง BBS และตารางคลังเศษ (จำค่าไว้ใน localStorage)
+  const [bbsSortBy, setBbsSortBy] = useState(() => {
+    try { return (typeof localStorage !== 'undefined' && localStorage.getItem('rebar_bbs_sort_by')) || 'size'; } catch { return 'size'; }
+  });
+  const [bbsSortDir, setBbsSortDir] = useState(() => {
+    try { return (typeof localStorage !== 'undefined' && localStorage.getItem('rebar_bbs_sort_dir')) || 'asc'; } catch { return 'asc'; }
+  });
+  const [bbsSearchQuery, setBbsSearchQuery] = useState('');
+
+  const [offcutSortBy, setOffcutSortBy] = useState(() => {
+    try { return (typeof localStorage !== 'undefined' && localStorage.getItem('rebar_offcut_sort_by')) || 'length'; } catch { return 'length'; }
+  });
+  const [offcutSortDir, setOffcutSortDir] = useState(() => {
+    try { return (typeof localStorage !== 'undefined' && localStorage.getItem('rebar_offcut_sort_dir')) || 'desc'; } catch { return 'desc'; }
+  });
+
+  const handleToggleBbsSort = (field, defaultDir = 'asc') => {
+    const nextDir = bbsSortBy === field ? (bbsSortDir === 'asc' ? 'desc' : 'asc') : defaultDir;
+    setBbsSortBy(field);
+    setBbsSortDir(nextDir);
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('rebar_bbs_sort_by', field);
+        localStorage.setItem('rebar_bbs_sort_dir', nextDir);
+      }
+    } catch {}
+  };
+
+  const handleToggleOffcutSort = (field, defaultDir = 'desc') => {
+    const nextDir = offcutSortBy === field ? (offcutSortDir === 'asc' ? 'desc' : 'asc') : defaultDir;
+    setOffcutSortBy(field);
+    setOffcutSortDir(nextDir);
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('rebar_offcut_sort_by', field);
+        localStorage.setItem('rebar_offcut_sort_dir', nextDir);
+      }
+    } catch {}
+  };
+
+  // เรียงชื่อภาษาไทย+ตัวเลขแบบธรรมชาติ (เช่น T1, T2, ..., T9, T10, T15 ไม่ให้ T10 แซง T2)
+  const compareNaturalThai = (a, b) =>
+    String(a || '').trim().localeCompare(String(b || '').trim(), 'th', { numeric: true, sensitivity: 'base' });
+
+  // ดึงเวลาสร้างจริงของรายการ (รองรับทั้ง createdAt, timestamp ใน id เช่น item-1796..., และ updatedAt)
+  const getRecordTimestamp = (rec) => {
+    if (!rec) return 0;
+    if (rec.createdAt) {
+      const t = Date.parse(rec.createdAt);
+      if (!isNaN(t)) return t;
+    }
+    const idMatch = String(rec.id || '').match(/(\d{12,14})/);
+    if (idMatch) return Number(idMatch[1]);
+    if (rec.updatedAt) {
+      const t = Date.parse(rec.updatedAt);
+      if (!isNaN(t)) return t;
+    }
+    return 0;
+  };
+
+  // ดึงความยาวเศษยาวที่สุดของรายการสำหรับเรียง "เศษยาว→สั้น / สั้น→ยาว"
+  const getItemMaxOffcutLength = (item) => {
+    if (Array.isArray(item?.offcutPiecesList) && item.offcutPiecesList.length > 0) {
+      return Math.max(...item.offcutPiecesList.map(o => Number(o.length) || 0));
+    }
+    return Number(item?.offcutPerBar) || 0;
+  };
+
   // ไฮไลต์ไฟชี้ตำแหน่งแถวในตาราง BBS พร้อมกระพริบก่อนหายไปอัตโนมัติ (ข้อ 5)
   const [highlightedRowId, setHighlightedRowId] = useState(null);
   const [highlightPhase, setHighlightPhase] = useState('idle'); // 'idle' | 'solid' | 'blinking'
@@ -239,10 +307,12 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
     const itemSz = (targetItem.rebarType || targetItem.barType || '').toUpperCase();
     const needResetFilter =
       (selectedRebarGroup !== 'ทั้งหมด' && selectedRebarGroup !== itemGrp) ||
-      (selectedRebarSize !== 'ทั้งหมด' && selectedRebarSize !== itemSz);
+      (selectedRebarSize !== 'ทั้งหมด' && selectedRebarSize !== itemSz) ||
+      Boolean(bbsSearchQuery.trim());
     if (needResetFilter) {
       setSelectedRebarGroup('ทั้งหมด');
       setSelectedRebarSize('ทั้งหมด');
+      setBbsSearchQuery('');
     }
 
     const triggerHighlight = () => {
@@ -1631,15 +1701,37 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
   const availableOffcutTypes = Array.from(new Set(rebarOffcuts.map(o => (o.rebarType || o.barType || '').toUpperCase().trim()).filter(Boolean)))
     .sort((a, b) => getRebarSortRank(a) - getRebarSortRank(b));
 
-  const filteredOffcuts = rebarOffcuts.filter((o) => {
-    const matchStatus =
-      offcutFilter === 'all' ? true :
-      offcutFilter === 'usable' ? (o.status === 'available' && Number(o.length) >= minUsableOffcutLength) :
-      offcutFilter === 'scrap' ? (o.status === 'available' && Number(o.length) < minUsableOffcutLength) :
-      o.status === offcutFilter;
-    const matchType = !offcutFilterType || (o.rebarType || o.barType || '').toUpperCase().trim() === offcutFilterType;
-    return matchStatus && matchType;
-  });
+  const filteredOffcuts = rebarOffcuts
+    .filter((o) => {
+      const matchStatus =
+        offcutFilter === 'all' ? true :
+        offcutFilter === 'usable' ? (o.status === 'available' && Number(o.length) >= minUsableOffcutLength) :
+        offcutFilter === 'scrap' ? (o.status === 'available' && Number(o.length) < minUsableOffcutLength) :
+        o.status === offcutFilter;
+      const matchType = !offcutFilterType || (o.rebarType || o.barType || '').toUpperCase().trim() === offcutFilterType;
+      return matchStatus && matchType;
+    })
+    .sort((a, b) => {
+      const mul = offcutSortDir === 'asc' ? 1 : -1;
+      let diff = 0;
+      if (offcutSortBy === 'length') {
+        diff = (Number(a.length) || 0) - (Number(b.length) || 0);
+      } else if (offcutSortBy === 'time') {
+        diff = getRecordTimestamp(a) - getRecordTimestamp(b);
+      } else if (offcutSortBy === 'name') {
+        diff = compareNaturalThai(a.sourceLabel, b.sourceLabel);
+      } else if (offcutSortBy === 'size') {
+        diff = getRebarSortRank(a.rebarType || a.barType) - getRebarSortRank(b.rebarType || b.barType);
+      } else if (offcutSortBy === 'quantity') {
+        const qa = a.status === 'used' ? (Number(a.usedQuantity || a.originalQuantity) || 0) : Number(a.quantity ?? 0);
+        const qb = b.status === 'used' ? (Number(b.usedQuantity || b.originalQuantity) || 0) : Number(b.quantity ?? 0);
+        diff = qa - qb;
+      } else if (offcutSortBy === 'weight') {
+        diff = (Number(a.weightKg) || 0) - (Number(b.weightKg) || 0);
+      }
+      if (diff !== 0) return diff * mul;
+      return compareNaturalThai(a.sourceLabel, b.sourceLabel);
+    });
   const unreadMessagesCount = messages.filter(m => m.status === 'unread').length;
 
   if (!isOpen) return null;
@@ -2485,24 +2577,80 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                       แสดงตามขนาดเหล็กจากเล็กไปหามาก (ข้อกำหนด 9)
                      ======================================================== */}
                   <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
-                    <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                      <div>
-                        <h4 className="font-bold text-xs uppercase tracking-wider text-slate-700 dark:text-slate-300">
-                          ตารางถอดเหล็กเส้นและคำนวณเศษคงเหลือ ({rebarItems.length} รายการ)
-                        </h4>
-                        <p className="text-[11px] text-slate-400">
-                          เรียงลำดับขนาดเหล็กจากเล็กไปหามาก (RB6 &rarr; DB12 &rarr; DB20 &rarr; เหล็กบีม)
-                        </p>
+                    <div className="p-4 border-b border-slate-200 dark:border-slate-800 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h4 className="font-bold text-xs uppercase tracking-wider text-slate-700 dark:text-slate-300">
+                            ตารางถอดเหล็กเส้นและคำนวณเศษคงเหลือ ({rebarItems.length} รายการ)
+                          </h4>
+                          <p className="text-[11px] text-slate-400">
+                            กดปุ่มด้านล่างหรือคลิกที่หัวคอลัมน์เพื่อสลับลำดับการเรียงได้ทันที (รองรับเรียงเลขธรรมชาติ T1 → T2 → T10 → T15)
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-3 flex-wrap">
+                          <input
+                            type="text"
+                            value={bbsSearchQuery}
+                            onChange={(e) => setBbsSearchQuery(e.target.value)}
+                            placeholder="🔍 ค้นหาชื่อ/รหัส เช่น T5, ผนัง..."
+                            className="px-3 py-1.5 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 w-48 sm:w-56"
+                          />
+                          <label className="flex items-center gap-1.5 text-xs text-slate-400 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={rebarAutoSync}
+                              onChange={(e) => setRebarAutoSync(e.target.checked)}
+                              className="rounded text-emerald-600 w-3.5 h-3.5"
+                            />
+                            <span>Auto-Sync 5s</span>
+                          </label>
+                        </div>
                       </div>
-                      <label className="flex items-center gap-1.5 text-xs text-slate-400 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={rebarAutoSync}
-                          onChange={(e) => setRebarAutoSync(e.target.checked)}
-                          className="rounded text-emerald-600 w-3.5 h-3.5"
-                        />
-                        <span>Auto-Sync 5s</span>
-                      </label>
+
+                      {/* แถบปุ่มเลือกการเรียงลำดับตาราง BBS แบบ 1 คลิก */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-[11px] font-bold text-slate-500 mr-0.5">เรียงตาม:</span>
+                          {[
+                            { id: 'size', label: '📐 ขนาดเหล็ก', defaultDir: 'asc', ascTxt: 'เล็ก→ใหญ่', descTxt: 'ใหญ่→เล็ก' },
+                            { id: 'name', label: '🔤 ชื่อ', defaultDir: 'asc', ascTxt: 'ก→ฮ / T1→T15', descTxt: 'ฮ→ก / T15→T1' },
+                            { id: 'time', label: '🕒 เวลา', defaultDir: 'desc', ascTxt: 'เก่า→ใหม่', descTxt: 'ใหม่→เก่า' },
+                            { id: 'cutLength', label: '📏 ความยาวตัด', defaultDir: 'desc', ascTxt: 'สั้น→ยาว', descTxt: 'ยาว→สั้น' },
+                            { id: 'offcutLength', label: '♻️ ความยาวเศษ', defaultDir: 'desc', ascTxt: 'สั้น→ยาว', descTxt: 'ยาว→สั้น' },
+                            { id: 'bars', label: '📊 เส้นที่ใช้', defaultDir: 'desc', ascTxt: 'น้อย→มาก', descTxt: 'มาก→น้อย' },
+                            { id: 'weight', label: '⚖️ น้ำหนัก', defaultDir: 'desc', ascTxt: 'น้อย→มาก', descTxt: 'มาก→น้อย' }
+                          ].map((opt) => {
+                            const isActive = bbsSortBy === opt.id;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => handleToggleBbsSort(opt.id, opt.defaultDir)}
+                                className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition-all inline-flex items-center gap-1 ${
+                                  isActive
+                                    ? 'bg-emerald-600 text-white shadow-sm'
+                                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                                }`}
+                              >
+                                <span>{opt.label}</span>
+                                {isActive && (
+                                  <span className="px-1 py-0.2 rounded bg-white/20 text-[9px]">
+                                    {bbsSortDir === 'asc' ? `▲ ${opt.ascTxt}` : `▼ ${opt.descTxt}`}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleBbsSort(bbsSortBy, bbsSortDir)}
+                          className="px-2.5 py-1 rounded-xl text-[11px] font-bold border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700"
+                          title="สลับทิศทางการเรียง (น้อย→มาก / มาก→น้อย)"
+                        >
+                          {bbsSortDir === 'asc' ? '⬆️ สลับเป็น มาก→น้อย / ยาว→สั้น' : '⬇️ สลับเป็น น้อย→มาก / สั้น→ยาว'}
+                        </button>
+                      </div>
                     </div>
 
                     {rebarItems.length === 0 ? (
@@ -2512,17 +2660,59 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                     ) : (
                       <div className="overflow-x-auto">
                         <table className="w-full text-xs text-left">
-                          <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase tracking-wider font-semibold border-b border-slate-200 dark:border-slate-800">
+                          <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase tracking-wider font-semibold border-b border-slate-200 dark:border-slate-800 select-none">
                             <tr>
-                              <th className="p-3">หมวด / ตำแหน่ง</th>
-                              <th className="p-3">ชนิดเหล็ก</th>
+                              <th
+                                onClick={() => handleToggleBbsSort('name', 'asc')}
+                                className="p-3 cursor-pointer hover:text-emerald-600 transition-colors"
+                                title="คลิกเพื่อเรียงตามชื่อ (ก-ฮ / T1-T15)"
+                              >
+                                หมวด / ตำแหน่ง {bbsSortBy === 'name' && (bbsSortDir === 'asc' ? '▲' : '▼')}
+                              </th>
+                              <th
+                                onClick={() => handleToggleBbsSort('size', 'asc')}
+                                className="p-3 cursor-pointer hover:text-emerald-600 transition-colors"
+                                title="คลิกเพื่อเรียงตามขนาดเหล็ก"
+                              >
+                                ชนิดเหล็ก {bbsSortBy === 'size' && (bbsSortDir === 'asc' ? '▲' : '▼')}
+                              </th>
                               <th className="p-3">สเปกความยาว</th>
-                              <th className="p-3 text-right">ตัดใช้ (ม.)</th>
-                              <th className="p-3 text-right">จำนวนชิ้น</th>
-                              <th className="p-3 text-right font-bold text-emerald-600 dark:text-emerald-400">เส้นเต็มที่ใช้</th>
-                              <th className="p-3 text-right font-bold text-amber-600 dark:text-amber-400">เศษเหลือ/เส้น (ม.)</th>
+                              <th
+                                onClick={() => handleToggleBbsSort('cutLength', 'desc')}
+                                className="p-3 text-right cursor-pointer hover:text-emerald-600 transition-colors whitespace-nowrap"
+                                title="คลิกเพื่อเรียงตามความยาวตัด (ยาว↔สั้น)"
+                              >
+                                ตัดใช้ (ม.) {bbsSortBy === 'cutLength' && (bbsSortDir === 'asc' ? '▲' : '▼')}
+                              </th>
+                              <th
+                                onClick={() => handleToggleBbsSort('quantity', 'desc')}
+                                className="p-3 text-right cursor-pointer hover:text-emerald-600 transition-colors whitespace-nowrap"
+                                title="คลิกเพื่อเรียงตามจำนวนชิ้น"
+                              >
+                                จำนวนชิ้น {bbsSortBy === 'quantity' && (bbsSortDir === 'asc' ? '▲' : '▼')}
+                              </th>
+                              <th
+                                onClick={() => handleToggleBbsSort('bars', 'desc')}
+                                className="p-3 text-right font-bold text-emerald-600 dark:text-emerald-400 cursor-pointer hover:opacity-80 whitespace-nowrap"
+                                title="คลิกเพื่อเรียงตามจำนวนเส้นเต็มที่ใช้"
+                              >
+                                เส้นเต็มที่ใช้ {bbsSortBy === 'bars' && (bbsSortDir === 'asc' ? '▲' : '▼')}
+                              </th>
+                              <th
+                                onClick={() => handleToggleBbsSort('offcutLength', 'desc')}
+                                className="p-3 text-right font-bold text-amber-600 dark:text-amber-400 cursor-pointer hover:opacity-80 whitespace-nowrap"
+                                title="คลิกเพื่อเรียงตามความยาวเศษเหลือ (ยาว↔สั้น)"
+                              >
+                                เศษเหลือ/เส้น (ม.) {bbsSortBy === 'offcutLength' && (bbsSortDir === 'asc' ? '▲' : '▼')}
+                              </th>
                               <th className="p-3 text-right font-bold text-amber-600 dark:text-amber-400">ท่อนเศษ</th>
-                              <th className="p-3 text-right">น้ำหนักรวม (กก.)</th>
+                              <th
+                                onClick={() => handleToggleBbsSort('weight', 'desc')}
+                                className="p-3 text-right cursor-pointer hover:text-emerald-600 transition-colors whitespace-nowrap"
+                                title="คลิกเพื่อเรียงตามน้ำหนักรวม"
+                              >
+                                น้ำหนักรวม (กก.) {bbsSortBy === 'weight' && (bbsSortDir === 'asc' ? '▲' : '▼')}
+                              </th>
                               <th className="p-3 text-center">ผังตัด</th>
                               <th className="p-3 text-center">จัดการ</th>
                             </tr>
@@ -2532,9 +2722,41 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                               .filter(item => {
                                 const matchGrp = selectedRebarGroup === 'ทั้งหมด' || (item.group || item.category || 'งานโครงสร้างทั่วไป') === selectedRebarGroup;
                                 const matchSz = selectedRebarSize === 'ทั้งหมด' || (item.rebarType || item.barType || '').toUpperCase() === selectedRebarSize;
-                                return matchGrp && matchSz;
+                                const q = bbsSearchQuery.trim().toLowerCase();
+                                const matchSearch = !q ||
+                                  String(item.label || item.member || '').toLowerCase().includes(q) ||
+                                  String(item.group || item.category || '').toLowerCase().includes(q) ||
+                                  String(item.rebarType || item.barType || '').toLowerCase().includes(q) ||
+                                  String(item.usedFor || item.note || '').toLowerCase().includes(q);
+                                return matchGrp && matchSz && matchSearch;
                               })
-                              .sort((a, b) => getRebarSortRank(a.rebarType || a.barType) - getRebarSortRank(b.rebarType || b.barType))
+                              .sort((a, b) => {
+                                const mul = bbsSortDir === 'asc' ? 1 : -1;
+                                let diff = 0;
+                                if (bbsSortBy === 'size') {
+                                  diff = getRebarSortRank(a.rebarType || a.barType) - getRebarSortRank(b.rebarType || b.barType);
+                                } else if (bbsSortBy === 'name') {
+                                  diff = compareNaturalThai(a.label || a.member, b.label || b.member);
+                                } else if (bbsSortBy === 'time') {
+                                  diff = getRecordTimestamp(a) - getRecordTimestamp(b);
+                                } else if (bbsSortBy === 'cutLength') {
+                                  diff = (Number(a.cutLength) || 0) - (Number(b.cutLength) || 0);
+                                } else if (bbsSortBy === 'offcutLength') {
+                                  diff = getItemMaxOffcutLength(a) - getItemMaxOffcutLength(b);
+                                } else if (bbsSortBy === 'bars') {
+                                  const ba = Number(a.standardBarsNeeded !== undefined ? a.standardBarsNeeded : (a.barsNeeded || 0));
+                                  const bb = Number(b.standardBarsNeeded !== undefined ? b.standardBarsNeeded : (b.barsNeeded || 0));
+                                  diff = ba - bb;
+                                } else if (bbsSortBy === 'quantity') {
+                                  diff = (Number(a.quantity) || 0) - (Number(b.quantity) || 0);
+                                } else if (bbsSortBy === 'weight') {
+                                  const wa = Number(a.totalWeightKg !== undefined ? a.totalWeightKg : (a.weightKg || 0));
+                                  const wb = Number(b.totalWeightKg !== undefined ? b.totalWeightKg : (b.weightKg || 0));
+                                  diff = wa - wb;
+                                }
+                                if (diff !== 0) return diff * mul;
+                                return compareNaturalThai(a.label || a.member, b.label || b.member);
+                              })
                               .map((item) => {
                                 const stdLen = item.standardLength || 12;
                                 const cutLen = item.cutLength || 0;
@@ -3175,6 +3397,41 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                         ))}
                       </div>
                     )}
+                    {/* แถบเรียงลำดับตารางคลังเศษเหล็ก */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] font-bold text-slate-500 mr-0.5">เรียงคลังเศษตาม:</span>
+                        {[
+                          { id: 'length', label: '📏 ความยาวเศษ', defaultDir: 'desc', ascTxt: 'สั้น→ยาว', descTxt: 'ยาว→สั้น' },
+                          { id: 'time', label: '🕒 เวลา', defaultDir: 'desc', ascTxt: 'เก่า→ใหม่', descTxt: 'ใหม่→เก่า' },
+                          { id: 'name', label: '🔤 ชื่อที่มา', defaultDir: 'asc', ascTxt: 'ก→ฮ / T1→T15', descTxt: 'ฮ→ก / T15→T1' },
+                          { id: 'size', label: '📐 ขนาดเหล็ก', defaultDir: 'asc', ascTxt: 'เล็ก→ใหญ่', descTxt: 'ใหญ่→เล็ก' },
+                          { id: 'quantity', label: '🔢 จำนวนท่อน', defaultDir: 'desc', ascTxt: 'น้อย→มาก', descTxt: 'มาก→น้อย' },
+                          { id: 'weight', label: '⚖️ น้ำหนัก', defaultDir: 'desc', ascTxt: 'น้อย→มาก', descTxt: 'มาก→น้อย' }
+                        ].map((opt) => {
+                          const isActive = offcutSortBy === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              onClick={() => handleToggleOffcutSort(opt.id, opt.defaultDir)}
+                              className={`px-2.5 py-1 rounded-xl text-[11px] font-bold transition-all inline-flex items-center gap-1 ${
+                                isActive
+                                  ? 'bg-amber-500 text-white shadow-sm'
+                                  : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                              }`}
+                            >
+                              <span>{opt.label}</span>
+                              {isActive && (
+                                <span className="px-1 py-0.2 rounded bg-white/20 text-[9px]">
+                                  {offcutSortDir === 'asc' ? `▲ ${opt.ascTxt}` : `▼ ${opt.descTxt}`}
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
                   </div>
 
                   {/* Offcuts Table */}
@@ -3192,13 +3449,38 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                     ) : (
                       <div className="overflow-x-auto">
                         <table className="w-full text-xs text-left">
-                          <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase tracking-wider font-semibold border-b border-slate-200 dark:border-slate-800">
+                          <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 uppercase tracking-wider font-semibold border-b border-slate-200 dark:border-slate-800 select-none">
                             <tr>
-                              <th className="p-3">แหล่งที่มา</th>
-                              <th className="p-3">ชนิดเหล็ก</th>
-                              <th className="p-3 text-right font-bold text-amber-600 dark:text-amber-400">ความยาวเศษ (ม.)</th>
-                              <th className="p-3 text-right">จำนวน</th>
-                              <th className="p-3 text-right">น้ำหนักเศษ (กก.)</th>
+                              <th
+                                onClick={() => handleToggleOffcutSort('name', 'asc')}
+                                className="p-3 cursor-pointer hover:text-amber-600 transition-colors"
+                              >
+                                แหล่งที่มา {offcutSortBy === 'name' && (offcutSortDir === 'asc' ? '▲' : '▼')}
+                              </th>
+                              <th
+                                onClick={() => handleToggleOffcutSort('size', 'asc')}
+                                className="p-3 cursor-pointer hover:text-amber-600 transition-colors"
+                              >
+                                ชนิดเหล็ก {offcutSortBy === 'size' && (offcutSortDir === 'asc' ? '▲' : '▼')}
+                              </th>
+                              <th
+                                onClick={() => handleToggleOffcutSort('length', 'desc')}
+                                className="p-3 text-right font-bold text-amber-600 dark:text-amber-400 cursor-pointer hover:opacity-80 whitespace-nowrap"
+                              >
+                                ความยาวเศษ (ม.) {offcutSortBy === 'length' && (offcutSortDir === 'asc' ? '▲' : '▼')}
+                              </th>
+                              <th
+                                onClick={() => handleToggleOffcutSort('quantity', 'desc')}
+                                className="p-3 text-right cursor-pointer hover:text-amber-600 transition-colors whitespace-nowrap"
+                              >
+                                จำนวน {offcutSortBy === 'quantity' && (offcutSortDir === 'asc' ? '▲' : '▼')}
+                              </th>
+                              <th
+                                onClick={() => handleToggleOffcutSort('weight', 'desc')}
+                                className="p-3 text-right cursor-pointer hover:text-amber-600 transition-colors whitespace-nowrap"
+                              >
+                                น้ำหนักเศษ (กก.) {offcutSortBy === 'weight' && (offcutSortDir === 'asc' ? '▲' : '▼')}
+                              </th>
                               <th className="p-3">ประเภท / สถานะ</th>
                               <th className="p-3 min-w-[200px]">เศษนำไปใช้ที่ไหน (ระบุเองได้)</th>
                               <th className="p-3 text-center">จัดการตัดยอด</th>
