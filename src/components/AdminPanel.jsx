@@ -5699,43 +5699,15 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                     </div>
                   )}
 
-                  {/* สถานะครบจำนวนเมื่อดึงเศษครบ 100% */}
-                  {rebarForm.isReusedOffcut && selectedOffcuts.length > 0 && currentCalc.overflowQuantity === 0 && (
-                    <div className="p-2.5 rounded-2xl bg-emerald-100/90 dark:bg-emerald-950/50 border border-emerald-400 dark:border-emerald-700 text-xs font-extrabold text-emerald-900 dark:text-emerald-200 flex items-center justify-between gap-2 flex-wrap">
-                      <span>✅ ดึงเศษจากคลังครบทั้ง {rebarForm.quantity} ท่อนแล้ว (ใช้ {selectedOffcuts.length} รายการ • เปิดเส้นใหม่ 0 เส้น!)</span>
-                    </div>
-                  )}
-
-                  {/* กล่องสรุปการคำนวณแบบผสมอัตโนมัติ (กรณีดึงเศษแล้วยังไม่ครบจำนวนที่ต้องการ -> เลือกเศษเพิ่มด้านล่าง หรือเปิดเส้นมาตรฐานส่วนที่ขาด) */}
-                  {rebarForm.isReusedOffcut && selectedOffcuts.length > 0 && currentCalc.overflowQuantity > 0 && (
-                    <div className="p-3 rounded-2xl bg-indigo-50/90 dark:bg-indigo-950/40 border border-indigo-300 dark:border-indigo-700 space-y-1.5 text-[11px] text-indigo-950 dark:text-indigo-100">
-                      <div className="font-extrabold text-xs text-indigo-800 dark:text-indigo-200 flex items-center justify-between gap-2 flex-wrap">
-                        <span>⚡ คำนวณแบบผสมอัตโนมัติ (ใช้เศษ {selectedOffcuts.length} รายการ + เปิดเส้นใหม่เฉพาะส่วนที่ขาด)</span>
-                        <span className="px-2 py-0.5 rounded-lg bg-indigo-600 text-white text-[10px]">
-                          ยังขาดอีก {currentCalc.overflowQuantity} ท่อน
-                        </span>
-                      </div>
-                      <div className="bg-white/85 dark:bg-slate-900/60 p-2.5 rounded-xl border border-indigo-200 dark:border-indigo-800 space-y-1">
-                        <div>
-                          • <b className="text-emerald-700 dark:text-emerald-400">ส่วนที่ 1 (ดึงจากเศษสต็อก {selectedOffcuts.length} รายการ):</b> ใช้เศษรวม <b>{currentCalc.offcutBarsConsumed} ท่อน</b> → ได้ชิ้นงาน <b>{currentCalc.offcutPiecesUsed} ท่อน</b> (เส้นใหม่ 0 เส้น)
-                        </div>
-                        <div>
-                          • <b className="text-indigo-700 dark:text-indigo-300">ส่วนที่ 2 (ตัดเส้นมาตรฐานใหม่ {rebarForm.standardLength} ม.):</b> ส่วนที่ยังไม่พอ <b>{rebarForm.quantity} - {currentCalc.offcutPiecesUsed} = {currentCalc.overflowQuantity} ท่อน</b> (ตัดได้ {currentCalc.piecesPerBar} ท่อน/เส้น) → ต้องเปิดเส้นใหม่ <b className="text-emerald-600 dark:text-emerald-400">{currentCalc.standardBarsNeeded} เส้น</b>
-                        </div>
-                        <div>
-                          • <b>เศษเหลือจากเส้นใหม่ที่เปิดเพิ่ม:</b> <b className="text-amber-600 dark:text-amber-400">{currentCalc.newBarOffcutDisplay || currentCalc.offcutDisplay}</b> (จะถูกบันทึกเข้าคลังเศษให้อัตโนมัติ)
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* ระบบแจ้งเตือนอัตโนมัติ: พบเศษในคลังความยาวพอดี — แสดงต่อเนื่องจนกว่าจะครบจำนวน เพื่อให้เลือกดึงเศษเพิ่มได้หลายรายการ! */}
-                  {remainingMatchingOffcuts.length > 0 && Number(rebarForm.cutLength) > 0 && (!rebarForm.isReusedOffcut || currentCalc.overflowQuantity > 0) && (() => {
+                  {/* ระบบพบเศษในคลังความยาวพอดี — แสดงค้างตลอดไม่หายไปหลังเลือกเศษแรก เพื่อให้กดเลือกเพิ่ม/สลับ/เอาออกได้ทันที! */}
+                  {availableOffcutsForType.length > 0 && Number(rebarForm.cutLength) > 0 && (() => {
                     const cLen = Number(rebarForm.cutLength) || 0;
                     const reqQty = Math.max(1, parseInt(rebarForm.quantity) || 1);
+                    const pickedCount = rebarForm.isReusedOffcut ? selectedOffcuts.length : 0;
+                    const coveredPcs = rebarForm.isReusedOffcut ? (currentCalc.offcutPiecesUsed || 0) : 0;
                     const needMore = rebarForm.isReusedOffcut ? (currentCalc.overflowQuantity || 0) : reqQty;
-                    const totalMatchBars = remainingMatchingOffcuts.reduce((s, o) => s + Number(o.quantity ?? 0), 0);
-                    const totalMatchCuttablePcs = remainingMatchingOffcuts.reduce((s, o) => {
+                    const totalMatchBars = availableOffcutsForType.reduce((s, o) => s + Number(o.quantity ?? 0), 0);
+                    const totalMatchCuttablePcs = availableOffcutsForType.reduce((s, o) => {
                       const pcsPerBar = Math.max(1, Math.floor(((Number(o.length) || 0) / cLen) + 1e-9));
                       return s + (pcsPerBar * Number(o.quantity ?? 0));
                     }, 0);
@@ -5743,43 +5715,57 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                       <div className="p-3 rounded-2xl bg-emerald-50/90 dark:bg-emerald-950/35 border border-emerald-300 dark:border-emerald-700/80 space-y-2">
                         <div className="flex items-center justify-between gap-2 flex-wrap">
                           <div className="text-xs font-extrabold text-emerald-900 dark:text-emerald-200">
-                            {rebarForm.isReusedOffcut && selectedOffcuts.length > 0
-                              ? `♻️ ยังขาดอีก ${needMore} ท่อน — เลือกดึงเศษ ${rebarForm.rebarType} ที่ยาวถึง ${cLen} ม. เพิ่มได้อีก!`
-                              : `♻️ พบเศษ ${rebarForm.rebarType} ในคลังที่ยาวพอตัด ${cLen} ม. ได้ทันที!`}
+                            {pickedCount === 0
+                              ? `♻️ พบเศษ ${rebarForm.rebarType} ในคลังที่ยาวพอตัด ${cLen} ม. ได้ทันที!`
+                              : needMore > 0
+                                ? `♻️ พบเศษ ${rebarForm.rebarType} (ยาว ≥ ${cLen} ม.) — เลือกแล้ว ${coveredPcs}/${reqQty} ชิ้น (ยังขาดอีก ${needMore} ชิ้น กดเลือกเพิ่มได้เลย!)`
+                                : `✅ พบเศษ ${rebarForm.rebarType} — ดึงเศษครบ ${reqQty}/${reqQty} ชิ้นแล้ว (เปิดเส้นใหม่ 0 เส้น • เปลี่ยน/เอาออกด้านล่างได้ตลอด)`}
                           </div>
                           <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="px-2 py-0.5 rounded-lg bg-emerald-600 text-white text-[10px] font-bold">
-                              เหลือ {remainingMatchingOffcuts.length} รายการ ({totalMatchBars} ท่อน • ตัดได้ {totalMatchCuttablePcs} ชิ้น)
+                              ทั้งหมด {availableOffcutsForType.length} รายการ ({totalMatchBars} ท่อน • ตัดได้ {totalMatchCuttablePcs} ชิ้น)
                             </span>
-                            {remainingMatchingOffcuts.length >= 1 && (
+                            {needMore > 0 && remainingMatchingOffcuts.length >= 1 && (
                               <button
                                 type="button"
                                 onClick={handleAutoFillOffcuts}
                                 className="px-2.5 py-0.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-extrabold shadow-sm"
                                 title="ระบบจะเลือกเศษที่เหลือน้อยที่สุดสะสมให้อัตโนมัติจนครบจำนวนที่ต้องการ"
                               >
-                                ✨ เลือกอัตโนมัติให้ครบ {reqQty} ท่อน
+                                ✨ เลือกอัตโนมัติให้ครบ {reqQty} ชิ้น
                               </button>
                             )}
                           </div>
                         </div>
-                        <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
-                          {remainingMatchingOffcuts.map((off) => {
+                        <div className="space-y-1.5 max-h-60 overflow-y-auto pr-1">
+                          {availableOffcutsForType.map((off) => {
                             const offLen = Number(off.length) || 0;
                             const offQty = Number(off.quantity ?? 0);
                             const pcsPerOffBar = Math.max(1, Math.floor((offLen / cLen) + 1e-9));
                             const maxCutPcs = offQty * pcsPerOffBar;
                             const remAfter = Number(Math.max(0, offLen - (pcsPerOffBar * cLen)).toFixed(2));
                             const isExactFit = remAfter < 0.05;
-                            const canTakePcs = Math.min(needMore, maxCutPcs);
+                            const isAlreadyPicked = rebarForm.isReusedOffcut && selectedOffcutIdSet.has(off.id);
+                            const pickedOrder = isAlreadyPicked ? (selectedOffcutIds.indexOf(off.id) + 1) : 0;
+                            const alloc = isAlreadyPicked ? (currentCalc.offcutAllocations || []).find(a => a.offcutId === off.id) : null;
+                            const canTakePcs = Math.min(Math.max(1, needMore), maxCutPcs);
                             const stillMissing = Math.max(0, needMore - canTakePcs);
                             return (
                               <div
                                 key={off.id}
-                                className="flex items-center justify-between gap-2 flex-wrap bg-white dark:bg-slate-900/80 px-2.5 py-2 rounded-xl border border-emerald-200 dark:border-emerald-800/70"
+                                className={`flex items-center justify-between gap-2 flex-wrap px-2.5 py-2 rounded-xl border transition-all ${
+                                  isAlreadyPicked
+                                    ? 'bg-emerald-100/90 dark:bg-emerald-900/40 border-emerald-400 dark:border-emerald-600'
+                                    : 'bg-white dark:bg-slate-900/80 border-emerald-200 dark:border-emerald-800/70'
+                                }`}
                               >
                                 <div className="text-[11px] text-slate-700 dark:text-slate-200 space-y-0.5">
                                   <div className="flex items-center gap-1.5 flex-wrap font-bold">
+                                    {isAlreadyPicked && (
+                                      <span className="px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9px] font-extrabold">
+                                        ✓ เลือกแล้ว #{pickedOrder}
+                                      </span>
+                                    )}
                                     <span>ยาว {offLen} ม. × {offQty} ท่อน</span>
                                     {pcsPerOffBar > 1 && (
                                       <span className="px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 text-[9px] font-extrabold">
@@ -5802,22 +5788,45 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                                     )}
                                   </div>
                                   <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                                    จาก: {off.sourceLabel || 'คลังเศษ'} • เพิ่มได้ +{canTakePcs} ชิ้น
-                                    {stillMissing > 0 ? ` (จะยังขาดอีก ${stillMissing} ชิ้น)` : ' (ครบจำนวนพอดี!)'}
+                                    {isAlreadyPicked ? (
+                                      <>
+                                        จาก: {off.sourceLabel || 'คลังเศษ'}
+                                        {alloc && alloc.barsConsumed > 0
+                                          ? ` • ใช้จริง ${alloc.barsConsumed}/${offQty} ท่อน → ได้ ${alloc.piecesProduced} ชิ้น`
+                                          : ' • ครบจากรายการก่อนหน้าแล้ว (ใช้ 0 ท่อน)'}
+                                      </>
+                                    ) : (
+                                      <>
+                                        จาก: {off.sourceLabel || 'คลังเศษ'}
+                                        {needMore > 0
+                                          ? ` • เพิ่มได้ +${canTakePcs} ชิ้น${stillMissing > 0 ? ` (จะยังขาดอีก ${stillMissing} ชิ้น)` : ' (ครบจำนวนพอดี!)'}`
+                                          : ` • ยาวพอใช้แทนได้ (ตัดได้สูงสุด ${maxCutPcs} ชิ้น)`}
+                                      </>
+                                    )}
                                   </div>
                                 </div>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    handleAddOffcutToStack(off);
-                                    showFeedback('success', stillMissing > 0
-                                      ? `เพิ่มเศษ ${offLen} ม. (+${canTakePcs} ชิ้น) แล้ว — ยังขาดอีก ${stillMissing} ชิ้น เลือกเศษเพิ่มได้อีก!`
-                                      : `เพิ่มเศษ ${offLen} ม. (+${canTakePcs} ชิ้น) ครบตามจำนวนที่ต้องการแล้ว!`);
-                                  }}
-                                  className="shrink-0 px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold shadow-sm"
-                                >
-                                  {rebarForm.isReusedOffcut && selectedOffcuts.length > 0 ? '+ เพิ่มเศษนี้' : '⚡ ใช้เศษนี้แทนเปิดเส้นใหม่'}
-                                </button>
+                                {isAlreadyPicked ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveOffcutFromStack(off.id)}
+                                    className="shrink-0 px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 border border-rose-200 dark:border-rose-800 text-[11px] font-bold"
+                                  >
+                                    ✕ เอาออก
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      handleAddOffcutToStack(off);
+                                      showFeedback('success', needMore > 0 && stillMissing > 0
+                                        ? `เพิ่มเศษ ${offLen} ม. (+${canTakePcs} ชิ้น) แล้ว — ยังขาดอีก ${stillMissing} ชิ้น เลือกเศษเพิ่มได้อีก!`
+                                        : `เลือกเศษ ${offLen} ม. เพิ่มเข้าคิวแล้ว!`);
+                                    }}
+                                    className="shrink-0 px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold shadow-sm"
+                                  >
+                                    {pickedCount > 0 ? '+ เพิ่มเศษนี้' : '⚡ ใช้เศษนี้แทนเปิดเส้นใหม่'}
+                                  </button>
+                                )}
                               </div>
                             );
                           })}
@@ -5825,6 +5834,29 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                       </div>
                     );
                   })()}
+
+                  {/* กล่องสรุปการคำนวณแบบผสมอัตโนมัติ (กรณีดึงเศษแล้วยังไม่ครบจำนวนที่ต้องการ -> เปิดเส้นมาตรฐานเฉพาะส่วนที่ขาด) */}
+                  {rebarForm.isReusedOffcut && selectedOffcuts.length > 0 && currentCalc.overflowQuantity > 0 && (
+                    <div className="p-3 rounded-2xl bg-indigo-50/90 dark:bg-indigo-950/40 border border-indigo-300 dark:border-indigo-700 space-y-1.5 text-[11px] text-indigo-950 dark:text-indigo-100">
+                      <div className="font-extrabold text-xs text-indigo-800 dark:text-indigo-200 flex items-center justify-between gap-2 flex-wrap">
+                        <span>⚡ คำนวณแบบผสมอัตโนมัติ (ใช้เศษ {selectedOffcuts.length} รายการ + เปิดเส้นใหม่เฉพาะส่วนที่ขาด)</span>
+                        <span className="px-2 py-0.5 rounded-lg bg-indigo-600 text-white text-[10px]">
+                          ยังขาดอีก {currentCalc.overflowQuantity} ท่อน
+                        </span>
+                      </div>
+                      <div className="bg-white/85 dark:bg-slate-900/60 p-2.5 rounded-xl border border-indigo-200 dark:border-indigo-800 space-y-1">
+                        <div>
+                          • <b className="text-emerald-700 dark:text-emerald-400">ส่วนที่ 1 (ดึงจากเศษสต็อก {selectedOffcuts.length} รายการ):</b> ใช้เศษรวม <b>{currentCalc.offcutBarsConsumed} ท่อน</b> → ได้ชิ้นงาน <b>{currentCalc.offcutPiecesUsed} ท่อน</b> (เส้นใหม่ 0 เส้น)
+                        </div>
+                        <div>
+                          • <b className="text-indigo-700 dark:text-indigo-300">ส่วนที่ 2 (ตัดเส้นมาตรฐานใหม่ {rebarForm.standardLength} ม.):</b> ส่วนที่ยังไม่พอ <b>{rebarForm.quantity} - {currentCalc.offcutPiecesUsed} = {currentCalc.overflowQuantity} ท่อน</b> (ตัดได้ {currentCalc.piecesPerBar} ท่อน/เส้น) → ต้องเปิดเส้นใหม่ <b className="text-emerald-600 dark:text-emerald-400">{currentCalc.standardBarsNeeded} เส้น</b>
+                        </div>
+                        <div>
+                          • <b>เศษเหลือจากเส้นใหม่ที่เปิดเพิ่ม:</b> <b className="text-amber-600 dark:text-amber-400">{currentCalc.newBarOffcutDisplay || currentCalc.offcutDisplay}</b> (จะถูกบันทึกเข้าคลังเศษให้อัตโนมัติ)
+                        </div>
+                      </div>
+                    </div>
+                  )}
 
                   {/* ตัวเลือกกำหนดจำนวนท่อนตัดต่อเส้นเอง (จงใจเหลือเศษยาวไว้ใช้ต่อ + 1D Combo Nesting) */}
                   {!rebarForm.isReusedOffcut && (() => {
