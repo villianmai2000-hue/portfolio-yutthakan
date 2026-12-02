@@ -603,14 +603,18 @@ export function calculateRebarMetrics(data) {
     barsNeeded = 0;
     piecesPerStandardBar = 1;
     const initialOffcutLen = Number(data.offcutInitialLength) || cutLength;
-    totalMaterialLength = initialOffcutLen;
-    totalOffcutLength = Math.max(0, Number((initialOffcutLen - totalCutLength).toFixed(2)));
-    offcutPerBar = totalOffcutLength;
+    const remPerBar = Math.max(0, Number((initialOffcutLen - cutLength).toFixed(2)));
+    totalMaterialLength = Number((initialOffcutLen * quantity).toFixed(2));
+    totalOffcutLength = Number((remPerBar * quantity).toFixed(2));
+    offcutPerBar = remPerBar;
     wastePercent = totalMaterialLength > 0 ? Number(((totalOffcutLength / totalMaterialLength) * 100).toFixed(1)) : 0;
-    if (totalOffcutLength > 0.05) {
-      offcutPiecesList.push({ length: totalOffcutLength, quantity: 1 });
-      offcutQuantity = 1;
-      offcutDisplay = `${totalOffcutLength} ม.`;
+    if (remPerBar >= 0.1) {
+      offcutPiecesList.push({ length: remPerBar, quantity });
+      offcutQuantity = quantity;
+      offcutDisplay = `${remPerBar} ม.`;
+    } else {
+      offcutQuantity = 0;
+      offcutDisplay = '0 ม.';
     }
   } else {
     const P = piecesPerStandardBar; // จำนวนท่อนที่ตัดได้ต่อ 1 เส้นเต็ม
@@ -691,6 +695,177 @@ export function calculateRebarMetrics(data) {
     totalOrderWeightKg,
     scrapPercent: wastePercent,
     wastePercent
+  };
+}
+
+// ฟังก์ชันคำนวณการตัดผสม 2 ความยาวในเส้นเดียว (1D Combo Nesting)
+// ใช้เศษที่จงใจเหลือจากรายการหลักมาตัดเป็นรายการที่ 2 ในเส้นเดียวกันทันที (ไม่นับเส้นมาตรฐานซ้ำ)
+export function calculateComboCutMetrics(primaryMetrics, comboData = {}) {
+  const sLen = Number(primaryMetrics.standardLength) || 12;
+  const cLen = Number(primaryMetrics.cutLength) || sLen;
+  const P = Math.max(1, Number(primaryMetrics.piecesPerBar || primaryMetrics.piecesPerStandardBar) || 1);
+  const qty = Math.max(1, parseInt(primaryMetrics.quantity) || 1);
+  const barsNeeded = Math.max(1, Number(primaryMetrics.barsNeeded || primaryMetrics.standardBarsNeeded) || 1);
+  const weightPerMeter = Number(primaryMetrics.weightPerMeter || primaryMetrics.unitWeight) || 2.47;
+  const comboCutLength = Number(comboData.comboCutLength) || 0;
+
+  if (comboCutLength <= 0.05 || comboCutLength >= sLen) {
+    return null;
+  }
+
+  const hasPartialLastBar = qty % P !== 0;
+  const fullBars = hasPartialLastBar ? (barsNeeded - 1) : barsNeeded;
+  const rFull = Number(Math.max(0, sLen - (P * cLen)).toFixed(2));
+  const comboPFull = (rFull + 1e-9 >= comboCutLength)
+    ? Math.floor((rFull / comboCutLength) + 1e-9)
+    : 0;
+  const finalRFull = Number(Math.max(0, rFull - (comboPFull * comboCutLength)).toFixed(2));
+
+  let comboPLast = 0;
+  let finalRLast = 0;
+  if (hasPartialLastBar) {
+    const lastBarPieces = qty - (fullBars * P);
+    const rLast = Number(Math.max(0, sLen - (lastBarPieces * cLen)).toFixed(2));
+    comboPLast = (rLast + 1e-9 >= comboCutLength)
+      ? Math.floor((rLast / comboCutLength) + 1e-9)
+      : 0;
+    finalRLast = Number(Math.max(0, rLast - (comboPLast * comboCutLength)).toFixed(2));
+  }
+
+  const comboTotalQty = (fullBars * comboPFull) + (hasPartialLastBar ? comboPLast : 0);
+  if (comboTotalQty <= 0) {
+    return null;
+  }
+
+  // รวมเศษสุทธิที่เหลือจริงหลังตัดผสมทั้ง 2 รายการ
+  const finalOffcutMap = new Map();
+  const addFinalOffcut = (len, count) => {
+    if (len > 0.05 && count > 0) {
+      const key = Number(len.toFixed(2));
+      finalOffcutMap.set(key, (finalOffcutMap.get(key) || 0) + count);
+    }
+  };
+  addFinalOffcut(finalRFull, fullBars);
+  if (hasPartialLastBar) addFinalOffcut(finalRLast, 1);
+
+  const finalOffcutList = Array.from(finalOffcutMap.entries()).map(([length, quantity]) => ({
+    length,
+    quantity
+  }));
+
+  const finalOffcutQuantity = finalOffcutList.reduce((acc, o) => acc + o.quantity, 0);
+  const finalTotalOffcutLength = Number(
+    finalOffcutList.reduce((acc, o) => acc + (o.length * o.quantity), 0).toFixed(2)
+  );
+  const finalOffcutPerBar = finalOffcutList.length > 0 ? finalOffcutList[0].length : 0;
+
+  let finalOffcutDisplay = '0 ม.';
+  if (finalOffcutList.length === 1) {
+    finalOffcutDisplay = `${finalOffcutList[0].length} ม.`;
+  } else if (finalOffcutList.length > 1) {
+    finalOffcutDisplay = finalOffcutList.map(o => `${o.length} ม. (${o.quantity} ท่อน)`).join(' + ');
+  }
+
+  const totalMaterialLength = Number((barsNeeded * sLen).toFixed(2));
+  const finalWastePercent = totalMaterialLength > 0
+    ? Number(((finalTotalOffcutLength / totalMaterialLength) * 100).toFixed(1))
+    : 0;
+
+  const comboTotalCutLength = Number((comboCutLength * comboTotalQty).toFixed(2));
+  const comboWeightKg = Number((comboTotalCutLength * weightPerMeter).toFixed(2));
+
+  // คำนวณจำนวนเส้นมาตรฐานที่ประหยัดได้จากการตัดผสมแทนเปิดเส้นใหม่
+  const standaloneMaxP = Math.max(1, Math.floor((sLen / comboCutLength) + 1e-9));
+  const savedStandardBars = Math.ceil(comboTotalQty / standaloneMaxP);
+  const savedWeightKg = Number((savedStandardBars * sLen * weightPerMeter).toFixed(2));
+
+  const primaryId = primaryMetrics.id || `item-${Date.now()}`;
+  const secondaryId = `${primaryId}-combo`;
+  const comboGroup = (comboData.comboGroup || primaryMetrics.group || 'งานโครงสร้างทั่วไป').trim();
+  const comboLabel = (comboData.comboLabel || `ตัดผสมจาก ${primaryMetrics.label} (${comboCutLength} ม.)`).trim();
+  const comboPerBarDisplay = comboPFull || comboPLast;
+  const comboSummary = `${P}×${cLen}ม. + ${comboPerBarDisplay}×${comboCutLength}ม.`;
+
+  const primary = {
+    ...primaryMetrics,
+    id: primaryId,
+    offcutPerBar: finalOffcutPerBar,
+    offcutQuantity: finalOffcutQuantity,
+    offcutPiecesList: finalOffcutList,
+    offcutDisplay: finalOffcutDisplay,
+    totalOffcutLength: finalTotalOffcutLength,
+    totalScrapLength: finalTotalOffcutLength,
+    scrapPercent: finalWastePercent,
+    wastePercent: finalWastePercent,
+    isComboPrimary: true,
+    comboPartnerId: secondaryId,
+    comboPartnerLabel: comboLabel,
+    comboPartnerGroup: comboGroup,
+    comboCutLength,
+    comboPiecesPerBar: comboPerBarDisplay,
+    comboTotalQty,
+    comboSummary,
+    savedStandardBars,
+    savedWeightKg
+  };
+
+  const secondary = {
+    id: secondaryId,
+    materialCategory: primaryMetrics.materialCategory || 'rebar',
+    label: comboLabel,
+    member: comboLabel,
+    group: comboGroup,
+    category: comboGroup,
+    rebarType: primaryMetrics.rebarType,
+    barType: primaryMetrics.rebarType,
+    standardLength: sLen,
+    cutLength: comboCutLength,
+    quantity: comboTotalQty,
+    piecesPerBar: comboPerBarDisplay,
+    piecesPerStandardBar: comboPerBarDisplay,
+    maxPiecesPerBar: standaloneMaxP,
+    useCustomPiecesPerBar: false,
+    customPiecesPerBar: comboPerBarDisplay,
+    // ไม่นับเส้นมาตรฐานซ้ำ เพราะตัดจากเศษเส้นเดียวกันของรายการหลัก
+    standardBarsNeeded: 0,
+    barsNeeded: 0,
+    offcutPerBar: 0,
+    offcutQuantity: 0,
+    offcutPiecesList: [],
+    offcutDisplay: 'ตัดผสม (0 ม.)',
+    totalCutLength: comboTotalCutLength,
+    totalMaterialLength: 0,
+    totalStandardLength: 0,
+    totalOffcutLength: 0,
+    totalScrapLength: 0,
+    unitWeight: weightPerMeter,
+    weightPerMeter,
+    weightKg: comboWeightKg,
+    totalWeightKg: comboWeightKg,
+    totalOrderWeightKg: 0,
+    scrapPercent: 0,
+    wastePercent: 0,
+    isReusedOffcut: false,
+    isComboSecondary: true,
+    comboSourceItemId: primaryId,
+    comboSourceLabel: primaryMetrics.label,
+    comboSummary: `ตัดผสมร่วมกับ ${primaryMetrics.label} (${comboSummary})`,
+    usedFor: comboData.comboNote || `ตัดผสมจากเศษ ${primaryMetrics.label} (ประหยัดเหล็กใหม่ ${savedStandardBars} เส้น)`,
+    note: comboData.comboNote || '',
+    updatedAt: new Date().toISOString()
+  };
+
+  return {
+    primary,
+    secondary,
+    finalOffcutList,
+    comboPFull,
+    comboPLast,
+    comboTotalQty,
+    finalRFull,
+    finalRLast,
+    savedStandardBars,
+    savedWeightKg
   };
 }
 
@@ -1266,57 +1441,82 @@ export const DataService = {
   },
 
   async createRebarItem(data) {
+    let enrichedData = { ...data };
+    if (enrichedData.reusedOffcutId && !enrichedData.offcutInitialLength) {
+      const existingOffcut = await this.getRebarOffcutById(enrichedData.reusedOffcutId);
+      if (existingOffcut?.length) {
+        enrichedData.offcutInitialLength = Number(existingOffcut.length);
+      }
+    }
     const calculated = calculateRebarMetrics({
-      ...data,
-      id: data.id || `item-${Date.now()}`
+      ...enrichedData,
+      id: enrichedData.id || `item-${Date.now()}`
     });
+
+    // รองรับโหมดตัดผสม 2 ความยาวในเส้นเดียว (1D Combo Nesting)
+    const isLinearMaterial = calculated.materialCategory !== 'plate' && calculated.materialCategory !== 'concrete' && !(calculated.materialCategory === 'pvc' && (data.pvcType === 'fitting' || data.pvcType === 'valve' || data.subCategory === 'fitting'));
+    const comboResult = (data.enableComboCut && !calculated.isReusedOffcut && isLinearMaterial && Number(data.comboCutLength) > 0)
+      ? calculateComboCutMetrics(calculated, data)
+      : null;
+
+    const itemToSave = comboResult ? comboResult.primary : calculated;
+    const secondaryToSave = comboResult ? comboResult.secondary : null;
 
     const database = await connectDB();
     if (database) {
-      await database.collection('rebar_items').insertOne(calculated);
+      await database.collection('rebar_items').insertOne(itemToSave);
+      if (secondaryToSave) {
+        await database.collection('rebar_items').insertOne(secondaryToSave);
+      }
     } else {
       const items = readLocalJson('rebar_items', DEFAULT_REBAR_ITEMS);
-      items.unshift(calculated);
+      if (secondaryToSave) items.unshift(secondaryToSave);
+      items.unshift(itemToSave);
       writeLocalJson('rebar_items', items);
     }
 
     // บันทึกเศษจริงเข้าคลังเศษเหล็กสะสม (ผูก sourceItemId และ rebarItemId ไว้เพื่อลบตามอัตโนมัติ)
-    if (calculated.totalOffcutLength > 0 && !calculated.isReusedOffcut && calculated.materialCategory !== 'plate' && calculated.materialCategory !== 'concrete') {
-      if (calculated.offcutPiecesList && calculated.offcutPiecesList.length > 0) {
-        for (const off of calculated.offcutPiecesList) {
+    const reservedIntent = Boolean(itemToSave.useCustomPiecesPerBar && !itemToSave.isReusedOffcut && !secondaryToSave);
+    if (itemToSave.totalOffcutLength > 0 && !itemToSave.isReusedOffcut && itemToSave.materialCategory !== 'plate' && itemToSave.materialCategory !== 'concrete') {
+      if (itemToSave.offcutPiecesList && itemToSave.offcutPiecesList.length > 0) {
+        for (const off of itemToSave.offcutPiecesList) {
           await this.createRebarOffcut({
-            sourceLabel: calculated.label,
-            group: calculated.group,
-            rebarType: calculated.rebarType,
+            sourceLabel: itemToSave.label,
+            group: itemToSave.group,
+            rebarType: itemToSave.rebarType,
             length: off.length,
             quantity: off.quantity,
-            unitWeight: calculated.weightPerMeter,
-            usedFor: calculated.usedFor || '',
-            rebarItemId: calculated.id,
-            sourceItemId: calculated.id
+            unitWeight: itemToSave.weightPerMeter,
+            usedFor: itemToSave.usedFor || '',
+            rebarItemId: itemToSave.id,
+            sourceItemId: itemToSave.id,
+            reservedIntent
           });
         }
-      } else if (calculated.offcutPerBar > 0) {
+      } else if (itemToSave.offcutPerBar > 0) {
         await this.createRebarOffcut({
-          sourceLabel: calculated.label,
-          group: calculated.group,
-          rebarType: calculated.rebarType,
-          length: calculated.offcutPerBar,
-          quantity: calculated.offcutQuantity || 1,
-          unitWeight: calculated.weightPerMeter,
-          usedFor: calculated.usedFor || '',
-          rebarItemId: calculated.id,
-          sourceItemId: calculated.id
+          sourceLabel: itemToSave.label,
+          group: itemToSave.group,
+          rebarType: itemToSave.rebarType,
+          length: itemToSave.offcutPerBar,
+          quantity: itemToSave.offcutQuantity || 1,
+          unitWeight: itemToSave.weightPerMeter,
+          usedFor: itemToSave.usedFor || '',
+          rebarItemId: itemToSave.id,
+          sourceItemId: itemToSave.id,
+          reservedIntent
         });
       }
     }
 
     // หากเป็นการดึงเศษที่มีอยู่มาใช้ -> ดำเนินการตัดยอดและเพิ่มเศษที่เหลือท่อนใหม่เข้าสต็อก
-    if (calculated.reusedOffcutId) {
-      await this.handleDeductAndRecycleOffcut(calculated);
+    if (itemToSave.reusedOffcutId) {
+      await this.handleDeductAndRecycleOffcut(itemToSave);
     }
 
-    return calculated;
+    return secondaryToSave
+      ? { ...itemToSave, comboSecondary: secondaryToSave }
+      : itemToSave;
   },
 
   async updateRebarItem(id, updates) {
@@ -1358,7 +1558,8 @@ export const DataService = {
                 unitWeight: calculated.weightPerMeter,
                 usedFor: calculated.usedFor || '',
                 rebarItemId: calculated.id,
-                sourceItemId: calculated.id
+                sourceItemId: calculated.id,
+                reservedIntent: Boolean(calculated.useCustomPiecesPerBar && !calculated.isReusedOffcut)
               });
             }
           }
@@ -1391,7 +1592,8 @@ export const DataService = {
               unitWeight: calculated.weightPerMeter,
               usedFor: calculated.usedFor || '',
               rebarItemId: calculated.id,
-              sourceItemId: calculated.id
+              sourceItemId: calculated.id,
+              reservedIntent: Boolean(calculated.useCustomPiecesPerBar && !calculated.isReusedOffcut)
             });
           }
         }
@@ -1406,6 +1608,10 @@ export const DataService = {
     if (database) {
       const existing = await database.collection('rebar_items').findOne({ id });
       await database.collection('rebar_items').deleteOne({ id });
+      // หากเป็นรายการตัดผสมหลัก ให้ลบรายการตัดผสมรองที่พ่วงกันออกด้วย
+      if (existing?.comboPartnerId) {
+        await database.collection('rebar_items').deleteOne({ id: existing.comboPartnerId });
+      }
       // ลบรายการเศษที่เกิดจากเหล็กเส้นรายการนี้ออกจากคลังเศษด้วยอัตโนมัติ
       try {
         const query = {
@@ -1423,12 +1629,14 @@ export const DataService = {
     }
     const items = readLocalJson('rebar_items', DEFAULT_REBAR_ITEMS);
     const existing = items.find(i => i.id === id);
-    writeLocalJson('rebar_items', items.filter(i => i.id !== id));
+    const idsToDelete = new Set([id]);
+    if (existing?.comboPartnerId) idsToDelete.add(existing.comboPartnerId);
+    writeLocalJson('rebar_items', items.filter(i => !idsToDelete.has(i.id)));
     // ลบเศษที่เชื่อมโยงในไฟล์ JSON
     const offcuts = readLocalJson('rebar_offcuts', DEFAULT_REBAR_OFFCUTS);
-    writeLocalJson('rebar_offcuts', offcuts.filter(o => 
-      o.rebarItemId !== id && 
-      o.sourceItemId !== id && 
+    writeLocalJson('rebar_offcuts', offcuts.filter(o =>
+      !idsToDelete.has(o.rebarItemId) &&
+      !idsToDelete.has(o.sourceItemId) &&
       (!existing?.label || o.sourceLabel !== existing.label)
     ));
     return true;
@@ -1483,6 +1691,7 @@ export const DataService = {
       usedAt: data.status === 'used' ? new Date().toISOString() : null,
       rebarItemId: data.rebarItemId || null,
       sourceItemId: data.sourceItemId || data.rebarItemId || null,
+      reservedIntent: Boolean(data.reservedIntent),
       createdAt: new Date().toISOString()
     };
 
