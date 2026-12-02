@@ -72,7 +72,26 @@ export const api = {
   getAutoCADPluginUrl: () => `${BASE_URL}/rebar/plugin/autocad.lsp`,
   getSketchUpPluginUrl: () => `${BASE_URL}/rebar/plugin/sketchup.rb`,
   getRebarCsvUrl: () => `${BASE_URL}/rebar/export/bbs.csv`,
-  getRebarXlsxUrl: () => `${BASE_URL}/rebar/export/bbs.xlsx`,
+  getRebarXlsxUrl: (params = {}) => {
+    const qs = new URLSearchParams();
+    if (params.sortBy) qs.set('sortBy', params.sortBy);
+    if (params.sortDir) qs.set('sortDir', params.sortDir);
+    if (params.group && params.group !== 'ทั้งหมด') qs.set('group', params.group);
+    if (params.size && params.size !== 'ทั้งหมด') qs.set('size', params.size);
+    if (params.minUsable) qs.set('minUsable', String(params.minUsable));
+    const q = qs.toString();
+    return `${BASE_URL}/rebar/export/bbs.xlsx${q ? `?${q}` : ''}`;
+  },
+  getOffcutsXlsxUrl: (params = {}) => {
+    const qs = new URLSearchParams();
+    if (params.filter) qs.set('filter', params.filter);
+    if (params.type) qs.set('type', params.type);
+    if (params.minUsable) qs.set('minUsable', String(params.minUsable));
+    if (params.sortBy) qs.set('sortBy', params.sortBy);
+    if (params.sortDir) qs.set('sortDir', params.sortDir);
+    const q = qs.toString();
+    return `${BASE_URL}/rebar/export/offcuts.xlsx${q ? `?${q}` : ''}`;
+  },
 
   // Rebar Offcut Inventory & Reuse Management
   getRebarOffcuts: () => request('/rebar/offcuts'),

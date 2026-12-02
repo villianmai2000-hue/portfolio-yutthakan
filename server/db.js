@@ -585,7 +585,10 @@ export function calculateRebarMetrics(data) {
   }
 
   // 3. หมวดงานที่ตัดเป็นความยาวเชิงเส้น (เหล็กเส้น, เหล็กบีม, เหล็กกล่อง, ตัวซี, ท่อกลม, ท่อ PVC เส้นตรง)
-  const weightPerMeter = Number(data.unitWeight) || getUnitWeight(rebarType, 2.47);
+  const standardWeightForType = getUnitWeight(rebarType, 0);
+  const weightPerMeter = (data.customType && Number(data.customWeight || data.unitWeight) > 0)
+    ? Number(data.customWeight || data.unitWeight)
+    : (standardWeightForType > 0 ? standardWeightForType : (Number(data.unitWeight) || 2.47));
   const maxPiecesPerBar = Math.max(1, Math.floor((standardLength / cutLength) + 1e-9));
   const useCustomPiecesPerBar = Boolean(data.useCustomPiecesPerBar);
   const requestedCustomPieces = Math.floor(Number(data.customPiecesPerBar) || 0);
@@ -1500,8 +1503,6 @@ export const DataService = {
 
   async reconcileGlitchedReusedItems(items) {
     if (this._reconcilingReused || !Array.isArray(items) || items.length === 0) return items;
-    const reusedItems = items.filter(it => it && it.isReusedOffcut && (it.reusedOffcutId || (Array.isArray(it.reusedOffcutIds) && it.reusedOffcutIds.length > 0)));
-    if (reusedItems.length === 0) return items;
 
     this._reconcilingReused = true;
     try {
@@ -1511,7 +1512,34 @@ export const DataService = {
         : readLocalJson('rebar_offcuts', DEFAULT_REBAR_OFFCUTS);
 
       let anyRepaired = false;
-      for (const it of reusedItems) {
+      for (const it of items) {
+        if (!it) continue;
+
+        // 1) ตรวจและซ่อมน้ำหนักต่อเมตรมาตรฐานที่ค้างจากขนาดเดิมตอนแก้ไข (เช่น แก้จาก DB20 -> DB12 แต่ค้าง 2.47 กก./ม.)
+        const isLinearStandard = !it.customType && it.materialCategory !== 'plate' && it.materialCategory !== 'concrete' && !(it.materialCategory === 'pvc' && (it.pvcType === 'fitting' || it.pvcType === 'valve' || it.subCategory === 'fitting'));
+        const expectedUnitW = isLinearStandard ? getUnitWeight(it.rebarType || it.barType, 0) : 0;
+        const storedUnitW = Number(it.unitWeight || it.weightPerMeter || 0);
+        const hasStaleUnitWeight = expectedUnitW > 0 && Math.abs(storedUnitW - expectedUnitW) > 0.01;
+        if (hasStaleUnitWeight) {
+          const recalc = calculateRebarMetrics({ ...it, unitWeight: expectedUnitW, weightPerMeter: expectedUnitW });
+          if (database) {
+            await database.collection('rebar_items').updateOne(
+              { id: it.id },
+              { $set: { unitWeight: recalc.unitWeight, weightPerMeter: recalc.weightPerMeter, weightKg: recalc.weightKg, totalWeightKg: recalc.totalWeightKg, totalOrderWeightKg: recalc.totalOrderWeightKg } }
+            );
+          } else {
+            const allLoc = readLocalJson('rebar_items', DEFAULT_REBAR_ITEMS);
+            const idx = allLoc.findIndex(x => x.id === it.id);
+            if (idx !== -1) {
+              allLoc[idx] = { ...allLoc[idx], unitWeight: recalc.unitWeight, weightPerMeter: recalc.weightPerMeter, weightKg: recalc.weightKg, totalWeightKg: recalc.totalWeightKg, totalOrderWeightKg: recalc.totalOrderWeightKg };
+              writeLocalJson('rebar_items', allLoc);
+            }
+          }
+          anyRepaired = true;
+        }
+
+        // 2) ตรวจและซ่อมรายการดึงเศษที่ allocation ไม่ตรงกับ reusedOffcutIds
+        if (!it.isReusedOffcut || (!it.reusedOffcutId && (!Array.isArray(it.reusedOffcutIds) || it.reusedOffcutIds.length === 0))) continue;
         const reqIds = Array.from(new Set([
           ...(Array.isArray(it.reusedOffcutIds) ? it.reusedOffcutIds : []),
           ...(it.reusedOffcutId ? [it.reusedOffcutId] : [])
@@ -1851,6 +1879,10 @@ export const DataService = {
     delete cleanExisting.newBarOffcutPiecesList;
     delete cleanExisting.reusedSourceLabel;
     delete cleanExisting.reusedSourceItemId;
+    if (!safeUpdates.customType) {
+      delete cleanExisting.unitWeight;
+      delete cleanExisting.weightPerMeter;
+    }
 
     const mergedInput = {
       ...cleanExisting,

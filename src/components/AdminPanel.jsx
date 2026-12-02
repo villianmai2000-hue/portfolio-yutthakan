@@ -2066,9 +2066,16 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                         <Download className="w-3.5 h-3.5" /> โหลดปลั๊กอิน SketchUp (.rb)
                       </a>
                       <a
-                        href={api.getRebarXlsxUrl()}
+                        href={api.getRebarXlsxUrl({
+                          sortBy: bbsSortBy,
+                          sortDir: bbsSortDir,
+                          group: selectedRebarGroup,
+                          size: selectedRebarSize,
+                          minUsable: minUsableOffcutLength
+                        })}
                         download
                         className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-600 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow"
+                        title="ส่งออก Excel แบบมีสี/กรอบ/สูตร ตรงตามการเรียงและตัวกรองที่เลือกอยู่บนหน้าจอ (รวมคลังเศษในชีทที่ 4)"
                       >
                         <FileSpreadsheet className="w-3.5 h-3.5" /> ส่งออก Excel (.xlsx)
                       </a>
@@ -3357,13 +3364,29 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                         </button>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => loadRebarData(true)}
-                        className="px-3 py-1.5 text-xs font-semibold rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1.5"
-                      >
-                        <RefreshCw className={`w-3.5 h-3.5 ${rebarLoading ? 'animate-spin' : ''}`} /> รีเฟรชคลัง
-                      </button>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <a
+                          href={api.getOffcutsXlsxUrl({
+                            filter: offcutFilter,
+                            type: offcutFilterType,
+                            minUsable: minUsableOffcutLength,
+                            sortBy: offcutSortBy,
+                            sortDir: offcutSortDir
+                          })}
+                          download
+                          className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-600 text-white rounded-xl text-xs font-semibold flex items-center gap-1.5 shadow"
+                          title="ส่งออกรายงานคลังเศษเหล็กเป็น Excel (.xlsx) ตามตัวกรองและการเรียงลำดับที่แสดงอยู่"
+                        >
+                          <FileSpreadsheet className="w-3.5 h-3.5" /> ส่งออก Excel คลังเศษ (.xlsx)
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => loadRebarData(true)}
+                          className="px-3 py-1.5 text-xs font-semibold rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-1.5"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${rebarLoading ? 'animate-spin' : ''}`} /> รีเฟรชคลัง
+                        </button>
+                      </div>
                     </div>
 
                     {/* กรองตามชนิด/ขนาดเหล็กในคลังเศษ */}
