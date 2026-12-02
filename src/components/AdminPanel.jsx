@@ -1333,6 +1333,32 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
     }
   };
 
+  // หากกำลังเปิดโหมด "แก้ไขรายการเดิม" ให้คืนจำนวนท่อนเศษที่รายการนี้ถือครองอยู่กลับมาในสต็อกชั่วคราว (และกันไม่ให้เลือกเศษของตัวเอง)
+  const effectiveModalOffcuts = (() => {
+    if (!editingRebarItem) return rebarOffcuts;
+    const editId = editingRebarItem.id;
+    return rebarOffcuts
+      .filter(o => o.rebarItemId !== editId && o.sourceItemId !== editId)
+      .map(o => {
+        const usageRec = Array.isArray(o.usages) ? o.usages.find(u => u.itemId === editId) : null;
+        const allocRec = Array.isArray(editingRebarItem.offcutAllocations)
+          ? editingRebarItem.offcutAllocations.find(a => a.offcutId === o.id)
+          : null;
+        const heldQty = usageRec
+          ? (Number(usageRec.usedQty) || 0)
+          : (allocRec
+              ? (Number(allocRec.barsConsumed) || 0)
+              : (editingRebarItem.reusedOffcutId === o.id
+                  ? (Number(editingRebarItem.offcutBarsConsumed || editingRebarItem.offcutPiecesUsed || 0))
+                  : 0));
+        if (heldQty > 0) {
+          const restoredQty = Number(o.quantity ?? 0) + heldQty;
+          return { ...o, quantity: restoredQty, status: 'available' };
+        }
+        return o;
+      });
+  })();
+
   // Available offcuts for reuse dropdown & Multi-Offcut Stacking (เรียงเศษที่เหลือเศษต่อท่อนน้อยที่สุดขึ้นก่อน เช่น 2.70ม.÷1.35=2 ท่อน เศษ 0!)
   const normalizedFormType = (rebarForm.rebarType || '').toUpperCase().trim();
   const targetCutLengthNum = Number(rebarForm.cutLength) || 0;
@@ -1341,7 +1367,7 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
     const pcs = Math.max(1, Math.floor((offLen / cutLen) + 1e-9));
     return Number(Math.max(0, offLen - (pcs * cutLen)).toFixed(2));
   };
-  const allAvailableOffcutsForType = rebarOffcuts
+  const allAvailableOffcutsForType = effectiveModalOffcuts
     .filter((o) => {
       if (o.status !== 'available') return false;
       const oType = (o.rebarType || o.barType || '').toUpperCase().trim();
@@ -1374,7 +1400,7 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
   ].filter(Boolean)));
   const selectedOffcutIdSet = new Set(selectedOffcutIds);
   const selectedOffcuts = selectedOffcutIds
-    .map(id => rebarOffcuts.find(o => o.id === id))
+    .map(id => effectiveModalOffcuts.find(o => o.id === id))
     .filter(o => o && o.status === 'available' && Number(o.quantity ?? 0) > 0);
   const selectedOffcut = selectedOffcuts[0] || null;
   const remainingMatchingOffcuts = availableOffcutsForType.filter(o => !selectedOffcutIdSet.has(o.id));
@@ -2512,7 +2538,10 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                               .map((item) => {
                                 const stdLen = item.standardLength || 12;
                                 const cutLen = item.cutLength || 0;
-                                const cutPercent = Math.min(100, (cutLen / stdLen) * 100);
+                                const diagramBaseLen = (item.isReusedOffcut && !(item.overflowQuantity > 0))
+                                  ? (Number(item.offcutAllocations?.[0]?.offcutLength || item.offcutInitialLength) || stdLen)
+                                  : stdLen;
+                                const cutPercent = diagramBaseLen > 0 ? Math.min(100, (cutLen / diagramBaseLen) * 100) : 0;
                                 const pieces = item.piecesPerBar || item.piecesPerStandardBar || 1;
                                 const barsNeeded = item.standardBarsNeeded !== undefined ? item.standardBarsNeeded : (item.barsNeeded || 0);
                                 const offcutPerBar = item.offcutPerBar || 0;
