@@ -2,9 +2,10 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   Upload, Sparkles, Download, Trash2, RefreshCw, Play, Radio,
   Layers, ZoomIn, ZoomOut, Maximize2, FileText, Image as ImageIcon,
-  Key, CheckCircle2, Clock, Send, Copy, Eye, EyeOff, Cpu, Compass
+  Key, CheckCircle2, Clock, Send, Copy, Eye, EyeOff, Cpu, Compass, RotateCw
 } from 'lucide-react';
 import { api } from '../utils/api.js';
+import { analyzeImageToCadWithOcr } from '../utils/cadImageOcr.js';
 
 // AutoCAD Color Index (ACI) -> Hex for dark CAD viewport
 const ACI_COLORS = {
@@ -33,113 +34,6 @@ function getLayerColor(layerName, layers = []) {
   return '#f8fafc';
 }
 
-// Fast client-side Raster Image -> Horizontal/Vertical CAD Line Segment Tracer
-function traceImageToCadEntities(dataUrl, scaleStr = '1:100') {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => {
-      try {
-        const maxDim = 260;
-        const ratio = Math.min(maxDim / img.width, maxDim / img.height, 1);
-        const w = Math.max(40, Math.round(img.width * ratio));
-        const h = Math.max(40, Math.round(img.height * ratio));
-
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0, w, h);
-        const { data } = ctx.getImageData(0, 0, w, h);
-
-        // Compute grayscale & adaptive threshold
-        const gray = new Uint8Array(w * h);
-        let sum = 0;
-        for (let i = 0; i < w * h; i++) {
-          const g = Math.round(0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2]);
-          gray[i] = g;
-          sum += g;
-        }
-        const mean = sum / (w * h);
-        const isDarkBg = mean < 100;
-
-        // Edge binary map
-        const edge = new Uint8Array(w * h);
-        for (let y = 1; y < h - 1; y++) {
-          for (let x = 1; x < w - 1; x++) {
-            const idx = y * w + x;
-            const gx = Math.abs(gray[idx + 1] - gray[idx - 1]);
-            const gy = Math.abs(gray[idx + w] - gray[idx - w]);
-            const isInk = isDarkBg ? gray[idx] > mean + 45 : gray[idx] < mean - 45;
-            if ((gx + gy > 55) || isInk) {
-              edge[idx] = 1;
-            }
-          }
-        }
-
-        const scaleNum = parseInt(String(scaleStr).split(':')[1], 10) || 100;
-        const targetW = scaleNum * 100; // e.g., 1:100 -> 10,000 mm (10m)
-        const pxToMm = targetW / w;
-        const entities = [];
-        const minRun = Math.max(5, Math.round(w * 0.03));
-
-        // Horizontal line runs (every 2 rows)
-        for (let y = 2; y < h - 2; y += 2) {
-          let runStart = -1;
-          for (let x = 1; x < w - 1; x++) {
-            const on = edge[y * w + x] === 1;
-            if (on && runStart === -1) runStart = x;
-            if ((!on || x === w - 2) && runStart !== -1) {
-              const runLen = x - runStart;
-              if (runLen >= minRun) {
-                entities.push({
-                  type: 'LINE',
-                  layer: 'PDF-TRACE',
-                  x1: Number((runStart * pxToMm).toFixed(1)),
-                  y1: Number(((h - y) * pxToMm).toFixed(1)),
-                  x2: Number((x * pxToMm).toFixed(1)),
-                  y2: Number(((h - y) * pxToMm).toFixed(1))
-                });
-              }
-              runStart = -1;
-            }
-          }
-        }
-
-        // Vertical line runs (every 2 cols)
-        for (let x = 2; x < w - 2; x += 2) {
-          let runStart = -1;
-          for (let y = 1; y < h - 1; y++) {
-            const on = edge[y * w + x] === 1;
-            if (on && runStart === -1) runStart = y;
-            if ((!on || y === h - 2) && runStart !== -1) {
-              const runLen = y - runStart;
-              if (runLen >= minRun) {
-                entities.push({
-                  type: 'LINE',
-                  layer: 'PDF-TRACE',
-                  x1: Number((x * pxToMm).toFixed(1)),
-                  y1: Number(((h - runStart) * pxToMm).toFixed(1)),
-                  x2: Number((x * pxToMm).toFixed(1)),
-                  y2: Number(((h - y) * pxToMm).toFixed(1))
-                });
-              }
-              runStart = -1;
-            }
-          }
-        }
-
-        // Keep up to 1200 longest segments for crisp AutoCAD performance
-        entities.sort((a, b) => Math.hypot(b.x2 - b.x1, b.y2 - b.y1) - Math.hypot(a.x2 - a.x1, a.y2 - a.y1));
-        resolve(entities.slice(0, 1200));
-      } catch {
-        resolve([]);
-      }
-    };
-    img.onerror = () => resolve([]);
-    img.src = dataUrl;
-  });
-}
-
 export default function CadAiStudio({ showFeedback }) {
   const [jobs, setJobs] = useState([]);
   const [selectedJob, setSelectedJob] = useState(null);
@@ -153,9 +47,12 @@ export default function CadAiStudio({ showFeedback }) {
   const [drawingType, setDrawingType] = useState('auto');
   const [scale, setScale] = useState('1:50');
   const [instructions, setInstructions] = useState('');
-  const [uploadedFile, setUploadedFile] = useState(null); // { name, type, dataUrl, previewUrl }
+  const [uploadedFile, setUploadedFile] = useState(null); // { rawFile, name, type, dataUrl, previewUrl }
   const [showKeyBox, setShowKeyBox] = useState(false);
   const [geminiApiKey, setGeminiApiKey] = useState(() => localStorage.getItem('yutthakan_gemini_key') || '');
+  const [enableOcr, setEnableOcr] = useState(true);
+  const [manualRotation, setManualRotation] = useState(0);
+  const [ocrProgress, setOcrProgress] = useState(null); // { text, percent }
 
   // 2D CAD Viewport states
   const canvasRef = useRef(null);
@@ -251,15 +148,75 @@ export default function CadAiStudio({ showFeedback }) {
     showFeedback?.('success', geminiApiKey.trim() ? 'บันทึก Gemini Vision API Key เรียบร้อย (พร้อมอ่านแบบ PDF/รูปภาพอัตโนมัติ)' : 'ล้าง API Key เรียบร้อย');
   };
 
-  // Run Analysis & Generate CAD Drawing (Binary Multipart upload for files + Auto-Retry on Render wake-up 502/503)
+  // Run Clean Blueprint Line Vectorizer + Built-in Free Thai/English OCR on a Scanned PDF or Image Job
+  const runOcrAndVectorizeOnJob = async (job, overrideRotation) => {
+    if (!job?.id) return;
+    setAnalyzing(true);
+    setOcrProgress({ text: 'กำลังดึงภาพต้นฉบับจากไฟล์...', percent: 5 });
+    let objectUrl = '';
+    try {
+      const imgResp = await fetch(api.getCadAiSourceImageUrl(job.id));
+      if (!imgResp.ok) throw new Error('ไม่พบไฟล์ภาพต้นฉบับในงานนี้');
+      const headerRot = parseInt(imgResp.headers.get('X-Image-Rotation') || String(job.imageRotation || 0), 10) || 0;
+      const rotDeg = overrideRotation !== undefined ? overrideRotation : headerRot;
+      const blob = await imgResp.blob();
+      objectUrl = URL.createObjectURL(blob);
+
+      const ocrRes = await analyzeImageToCadWithOcr({
+        imageUrl: objectUrl,
+        rotationDeg: rotDeg,
+        scale: job.scale || scale || '1:100',
+        enableOcr: true,
+        onProgress: (text, percent) => setOcrProgress({ text, percent })
+      });
+
+      const saved = await api.saveCadAiEntities(job.id, {
+        entities: ocrRes.entities,
+        engine: ocrRes.textCount > 0 ? 'image-trace + ocr-tha-eng' : 'image-trace',
+        summary: `แกะเส้น CAD จากภาพ ${ocrRes.lineCount.toLocaleString()} เส้น + อ่านตัวหนังสือ (ไทย/อังกฤษ) ${ocrRes.textCount.toLocaleString()} รายการ`
+      });
+
+      if (saved?.job) {
+        const mergedJob = {
+          ...saved.job,
+          imageRotation: rotDeg,
+          sourcePreview: ocrRes.previewDataUrl || saved.job.sourcePreview
+        };
+        setSelectedJob(mergedJob);
+        setViewMode('cad');
+        setZoom(1);
+        setHiddenLayers({});
+        await loadJobs(true);
+        showFeedback?.('success', `อ่านตัวหนังสือ (ไทย/อังกฤษ) ${ocrRes.textCount} รายการ + แกะเส้น CAD ${ocrRes.lineCount} เส้น สำเร็จ! พร้อมโหลด .DXF/.LSP หรือสั่ง AI_DRAW ใน AutoCAD 2022 แล้ว`);
+      }
+    } catch (err) {
+      showFeedback?.('error', 'อ่านภาพ/ตัวหนังสือ OCR ไม่สำเร็จ: ' + err.message);
+    } finally {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      setOcrProgress(null);
+      setAnalyzing(false);
+    }
+  };
+
+  // Run Analysis & Generate CAD Drawing (Binary Multipart upload + Auto OCR on Images & Scanned PDFs!)
   const handleGenerate = async (e) => {
     e?.preventDefault();
     setAnalyzing(true);
+    setOcrProgress(null);
     try {
       let clientTracedEntities = null;
+      let uprightPreview = uploadedFile?.previewUrl || '';
       const shouldTraceImage = uploadedFile && !uploadedFile.isPdf && uploadedFile.dataUrl && (drawingType === 'image_trace' || (!geminiApiKey.trim() && !hasServerKey));
       if (shouldTraceImage) {
-        clientTracedEntities = await traceImageToCadEntities(uploadedFile.dataUrl, scale);
+        const imgRes = await analyzeImageToCadWithOcr({
+          imageUrl: uploadedFile.dataUrl,
+          rotationDeg: manualRotation,
+          scale,
+          enableOcr,
+          onProgress: (text, percent) => setOcrProgress({ text, percent })
+        });
+        clientTracedEntities = imgRes.entities;
+        if (imgRes.previewDataUrl) uprightPreview = imgRes.previewDataUrl;
       }
 
       const finalTitle = title.trim() || (uploadedFile ? uploadedFile.name.replace(/\.[^.]+$/, '') : '');
@@ -276,8 +233,8 @@ export default function CadAiStudio({ showFeedback }) {
           fd.append('instructions', instructions.trim());
           fd.append('pdfPage', String(Number(pdfPage) || 1));
           if (geminiApiKey.trim()) fd.append('apiKey', geminiApiKey.trim());
-          if (uploadedFile.previewUrl && uploadedFile.previewUrl.length < 240000) {
-            fd.append('sourcePreview', uploadedFile.previewUrl);
+          if (uprightPreview && uprightPreview.length < 240000) {
+            fd.append('sourcePreview', uprightPreview);
           }
           if (clientTracedEntities && clientTracedEntities.length > 0) {
             fd.append('clientTracedEntities', JSON.stringify(clientTracedEntities));
@@ -311,15 +268,24 @@ export default function CadAiStudio({ showFeedback }) {
 
       if (res?.job) {
         setSelectedJob(res.job);
-        setViewMode(res.job.hasPdf && (!res.job.entities || res.job.entities.length === 0) ? 'pdf' : 'cad');
         setZoom(1);
         setHiddenLayers({});
         await loadJobs(true);
+
+        // If uploaded PDF is a SCANNED RASTER PDF (0 vector lines, has embedded JPEG), auto-run Thai/English OCR + Blueprint Line Vectorizer immediately!
+        if (res.job.hasRasterImage && (!res.job.entities || res.job.entities.length === 0)) {
+          showFeedback?.('info', 'ตรวจพบไฟล์ PDF ภาพสแกน — กำลังหมุนภาพให้ตรง แกะเส้น CAD และอ่านตัวหนังสือ (ไทย/อังกฤษ) อัตโนมัติ...');
+          await runOcrAndVectorizeOnJob(res.job, manualRotation || res.job.imageRotation || 0);
+          return;
+        }
+
+        setViewMode(res.job.hasPdf && (!res.job.entities || res.job.entities.length === 0) ? 'pdf' : 'cad');
         showFeedback?.('success', `สร้างแบบ CAD "${res.job.title}" สำเร็จ (${(res.job.entities?.length || 0).toLocaleString()} ชิ้นส่วน) และส่งเข้าคิววาดสด AutoCAD แล้ว!`);
       }
     } catch (err) {
       showFeedback?.('error', 'สร้างแบบ CAD ไม่สำเร็จ: ' + err.message);
     } finally {
+      setOcrProgress(null);
       setAnalyzing(false);
     }
   };
@@ -734,6 +700,32 @@ export default function CadAiStudio({ showFeedback }) {
             ))}
           </div>
 
+          {/* OCR & Rotation Controls for Images and Scanned PDFs */}
+          <div className="p-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <label className="flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={enableOcr}
+                onChange={(e) => setEnableOcr(e.target.checked)}
+                className="accent-emerald-600 rounded"
+              />
+              <span>🔤 อ่านตัวหนังสือไทย/อังกฤษ (OCR ฟรี) จากรูปภาพ & PDF สแกน</span>
+            </label>
+            <div className="flex items-center gap-1.5">
+              <RotateCw className="w-3.5 h-3.5 text-slate-400" />
+              <select
+                value={manualRotation}
+                onChange={(e) => setManualRotation(Number(e.target.value))}
+                className="px-2 py-0.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[11px] font-semibold"
+              >
+                <option value={0}>หมุน: อัตโนมัติ (0°)</option>
+                <option value={90}>หมุนขวา 90°</option>
+                <option value={180}>กลับหัว 180°</option>
+                <option value={270}>หมุนซ้าย 90° (270°)</option>
+              </select>
+            </div>
+          </div>
+
           {/* Prompt / Instructions */}
           <div>
             <label className="block text-[11px] font-bold text-slate-600 dark:text-slate-300 mb-1">
@@ -748,6 +740,22 @@ export default function CadAiStudio({ showFeedback }) {
             />
           </div>
 
+          {/* Live OCR Progress Bar */}
+          {ocrProgress && (
+            <div className="p-3 rounded-2xl bg-cyan-50 dark:bg-cyan-950/40 border border-cyan-300 dark:border-cyan-800 space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] font-bold text-cyan-800 dark:text-cyan-200">
+                <span>{ocrProgress.text}</span>
+                <span>{ocrProgress.percent}%</span>
+              </div>
+              <div className="w-full h-2 rounded-full bg-cyan-200 dark:bg-cyan-900 overflow-hidden">
+                <div
+                  className="h-full bg-gradient-to-r from-cyan-500 to-emerald-500 transition-all duration-300"
+                  style={{ width: `${Math.min(100, Math.max(5, ocrProgress.percent))}%` }}
+                />
+              </div>
+            </div>
+          )}
+
           {/* Submit CTA */}
           <button
             type="submit"
@@ -757,7 +765,7 @@ export default function CadAiStudio({ showFeedback }) {
             {analyzing ? (
               <>
                 <RefreshCw className="w-4 h-4 animate-spin" />
-                <span>กำลังวิเคราะห์แบบ & สร้างเส้น AutoCAD...</span>
+                <span>{ocrProgress ? ocrProgress.text : 'กำลังวิเคราะห์แบบ & สร้างเส้น AutoCAD...'}</span>
               </>
             ) : (
               <>
@@ -786,6 +794,7 @@ export default function CadAiStudio({ showFeedback }) {
               </div>
               {selectedJob && (() => {
                 const txtCnt = (selectedJob.entities || []).filter(e => e.type === 'TEXT').length;
+                const canOcr = Boolean(selectedJob.hasRasterImage || selectedJob.hasPdf || selectedJob.sourcePreview);
                 return (
                   <div className="text-[11px] text-slate-400 mt-0.5 flex flex-wrap items-center gap-2">
                     <span>Scale {selectedJob.scale || '1:50'}</span>
@@ -799,33 +808,56 @@ export default function CadAiStudio({ showFeedback }) {
                     )}
                     <span>•</span>
                     <span className="text-emerald-400 font-mono">{selectedJob.engine}</span>
-                    {selectedJob.hasPdf && (
+                    {selectedJob.hasPdf && selectedJob.hasVectorPdf !== false && !selectedJob.hasRasterImage && (
                       <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[10px] font-bold">
                         ✓ Native PDFIMPORT + ตัวหนังสือไทย/อังกฤษ 100%
                       </span>
                     )}
-                    {selectedJob.hasPdf && txtCnt === 0 && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          try {
-                            setLoading(true);
-                            const r = await api.reprocessCadAiJob(selectedJob.id);
-                            if (r.job) {
-                              setSelectedJob(r.job);
-                              await loadJobs(true);
-                              showFeedback?.('success', 'อัปเดตดึงตัวหนังสือและเส้นครบชุดเรียบร้อย!');
+                    {canOcr && (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={analyzing || loading}
+                          onClick={async () => {
+                            if (selectedJob.hasPdf && selectedJob.hasVectorPdf !== false && !selectedJob.hasRasterImage) {
+                              try {
+                                setLoading(true);
+                                const r = await api.reprocessCadAiJob(selectedJob.id);
+                                if (r.job) {
+                                  setSelectedJob(r.job);
+                                  await loadJobs(true);
+                                  if (r.job.hasRasterImage && (!r.job.entities || r.job.entities.length === 0)) {
+                                    await runOcrAndVectorizeOnJob(r.job);
+                                  } else {
+                                    showFeedback?.('success', 'อัปเดตดึงตัวหนังสือและเส้นครบชุดเรียบร้อย!');
+                                  }
+                                }
+                              } catch (err) {
+                                showFeedback?.('error', 'ประมวลผลใหม่ไม่สำเร็จ: ' + err.message);
+                              } finally {
+                                setLoading(false);
+                              }
+                            } else {
+                              await runOcrAndVectorizeOnJob(selectedJob);
                             }
-                          } catch (err) {
-                            showFeedback?.('error', 'ประมวลผลใหม่ไม่สำเร็จ: ' + err.message);
-                          } finally {
-                            setLoading(false);
-                          }
-                        }}
-                        className="px-2 py-0.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 text-[10px] font-black"
-                      >
-                        🔄 ดึงตัวหนังสือจาก PDF
-                      </button>
+                          }}
+                          className="px-2 py-0.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 text-[10px] font-black disabled:opacity-50"
+                        >
+                          🔤 อ่านตัวหนังสือ (OCR ไทย/อังกฤษ) + แกะเส้น
+                        </button>
+                        <button
+                          type="button"
+                          disabled={analyzing || loading}
+                          onClick={() => {
+                            const nextRot = ((Number(selectedJob.imageRotation) || 0) + 90) % 360;
+                            runOcrAndVectorizeOnJob(selectedJob, nextRot);
+                          }}
+                          className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 text-[10px] font-bold flex items-center gap-1 disabled:opacity-50"
+                          title="หมุนภาพ 90 องศาแล้วอ่าน OCR + แกะเส้นใหม่"
+                        >
+                          <RotateCw className="w-3 h-3" /> หมุน 90°
+                        </button>
+                      </div>
                     )}
                   </div>
                 );

@@ -929,6 +929,72 @@ export function extractVectorsFromPdfBuffer(buf, scaleRatio = 100, options = {})
 }
 
 // =========================================================================
+// 1B. Extract Embedded JPEG Image + Page /Rotate from Scanned PDF (Zero Deps!)
+//     Allows Browser Auto-Rotate + Clean Line Vectorizer + Thai/English OCR!
+// =========================================================================
+export function extractEmbeddedImageFromPdfBuffer(buf) {
+  try {
+    if (!buf || !buf.length) return { success: false };
+    const latinHead = buf.toString('latin1');
+
+    // Detect PDF page /Rotate (e.g. /Rotate 270 -> rotate 270 deg CW = -90 deg to upright!)
+    let rotation = 0;
+    const rotMatch = latinHead.match(/\/Rotate\s+(-?\d+)/);
+    if (rotMatch) {
+      rotation = ((parseInt(rotMatch[1], 10) % 360) + 360) % 360;
+    }
+
+    // Find largest embedded JPEG (/DCTDecode) stream in PDF
+    const STREAM_MARK = Buffer.from('stream');
+    const ENDSTREAM_MARK = Buffer.from('endstream');
+    let pos = 0;
+    let bestJpeg = null;
+
+    while (pos < buf.length) {
+      const sIdx = buf.indexOf(STREAM_MARK, pos);
+      if (sIdx === -1) break;
+      if (sIdx >= 3 && buf.toString('latin1', sIdx - 3, sIdx) === 'end') {
+        pos = sIdx + 6;
+        continue;
+      }
+      let dataStart = sIdx + 6;
+      if (buf[dataStart] === 13 && buf[dataStart + 1] === 10) dataStart += 2;
+      else if (buf[dataStart] === 10) dataStart += 1;
+      else { pos = sIdx + 6; continue; }
+
+      const eIdx = buf.indexOf(ENDSTREAM_MARK, dataStart);
+      if (eIdx === -1) break;
+      pos = eIdx + 9;
+
+      const dictStr = buf.toString('latin1', Math.max(0, sIdx - 600), sIdx);
+      if (!/\/DCTDecode\b/i.test(dictStr)) continue;
+
+      let dataEnd = eIdx;
+      while (dataEnd > dataStart && (buf[dataEnd - 1] === 10 || buf[dataEnd - 1] === 13)) dataEnd--;
+      const slice = buf.subarray(dataStart, dataEnd);
+      // Verify JPEG magic header FF D8
+      if (slice.length > 1000 && slice[0] === 0xff && slice[1] === 0xd8) {
+        if (!bestJpeg || slice.length > bestJpeg.length) {
+          bestJpeg = Buffer.from(slice);
+        }
+      }
+    }
+
+    if (bestJpeg) {
+      return {
+        success: true,
+        buffer: bestJpeg,
+        mimeType: 'image/jpeg',
+        rotation
+      };
+    }
+    return { success: false, rotation };
+  } catch {
+    return { success: false, rotation: 0 };
+  }
+}
+
+// =========================================================================
 // 2. Gemini Vision AI Blueprint Analyzer (PDF / Image -> CAD Entities)
 // =========================================================================
 export async function analyzeWithGeminiVision({

@@ -10,6 +10,7 @@ import {
   DEFAULT_CAD_LAYERS,
   extractVectorsFromPdfBase64,
   extractVectorsFromPdfBuffer,
+  extractEmbeddedImageFromPdfBuffer,
   analyzeWithGeminiVision,
   generateParametricCad,
   sanitizeCadDrawing,
@@ -974,10 +975,15 @@ app.post('/api/cad-ai/analyze-upload', cadUpload.single('file'), async (req, res
       }
     }
 
-    // 2. Streaming Buffer Vector PDF extraction (zero base64, 2.5s budget)
+    // 2. Streaming Buffer Vector PDF extraction (zero base64, 3.5s budget)
+    let hasVectorPdf = false;
+    let hasRasterImage = !isPdf && Boolean(fileBuf);
+    let imageRotation = 0;
+
     if (!cadResult && isPdf && fileBuf) {
       const pdfVec = extractVectorsFromPdfBuffer(fileBuf, scaleNum);
       if (pdfVec.success && pdfVec.entities.length > 0) {
+        hasVectorPdf = true;
         cadResult = sanitizeCadDrawing({
           title: title || fileName.replace(/\.[^.]+$/, '') || 'แบบ PDF',
           summary: pdfVec.message,
@@ -989,31 +995,39 @@ app.post('/api/cad-ai/analyze-upload', cadUpload.single('file'), async (req, res
         usedEngine = 'pdf-vector + native-pdfimport';
         engineNote = pdfVec.message;
       } else {
+        // Scanned raster PDF (e.g., signed blueprint photo inside PDF) -> extract embedded JPEG & rotation for OCR + Line Vectorizer!
+        const embImg = extractEmbeddedImageFromPdfBuffer(fileBuf);
+        hasRasterImage = embImg.success;
+        imageRotation = embImg.rotation || 0;
         cadResult = {
-          title: title || fileName.replace(/\.[^.]+$/, '') || 'แบบ PDF พร้อมนำเข้า AutoCAD',
-          summary: pdfVec.message || 'พร้อมนำเข้า AutoCAD 2022 แบบ Native PDFIMPORT 100% แม่นยำทุกเส้น',
+          title: title || fileName.replace(/\.[^.]+$/, '') || 'แบบ PDF สแกน',
+          summary: embImg.success
+            ? 'ตรวจพบ PDF แบบภาพสแกน — กำลังเตรียมอ่านตัวหนังสือ (ไทย/อังกฤษ OCR) และแกะเส้น CAD อัตโนมัติ'
+            : (pdfVec.message || 'พร้อมนำเข้า AutoCAD 2022 แบบ Native PDFIMPORT'),
           scale,
           units: 'mm',
           layers: DEFAULT_CAD_LAYERS,
           entities: []
         };
-        usedEngine = 'native-pdfimport';
+        usedEngine = embImg.success ? 'scanned-pdf-ocr' : 'native-pdfimport';
         engineNote = cadResult.summary;
       }
     }
 
-    // 3. Client-side Image Edge Tracer
+    // 3. Client-side Image Edge Tracer + OCR (from direct PNG/JPG upload)
     if (!cadResult && Array.isArray(clientTracedEntities) && clientTracedEntities.length > 0) {
+      const textCount = clientTracedEntities.filter(e => e.type === 'TEXT').length;
+      const lineCount = clientTracedEntities.length - textCount;
       cadResult = sanitizeCadDrawing({
-        title: title || `แกะเส้น CAD จากรูป ${fileName || 'Image'}`,
-        summary: `แกะเส้นขอบโครงสร้างจากรูปภาพอัตโนมัติจำนวน ${clientTracedEntities.length} เส้น (สเกล ${scale})`,
+        title: title || `แกะแบบจากรูป ${fileName || 'Image'}`,
+        summary: `แกะเส้น CAD จากภาพ ${lineCount.toLocaleString()} เส้น + อ่านตัวหนังสือ (ไทย/อังกฤษ) ${textCount.toLocaleString()} รายการ (สเกล ${scale})`,
         scale,
         units: 'mm',
         layers: DEFAULT_CAD_LAYERS,
         entities: clientTracedEntities
       }, scale);
-      usedEngine = 'image-trace';
-      engineNote = `แกะเส้นจากรูปภาพอัตโนมัติ ${clientTracedEntities.length} เส้น`;
+      usedEngine = textCount > 0 ? 'image-trace + ocr-tha-eng' : 'image-trace';
+      engineNote = cadResult.summary;
     }
 
     // 4. Smart Parametric fallback
@@ -1030,12 +1044,13 @@ app.post('/api/cad-ai/analyze-upload', cadUpload.single('file'), async (req, res
 
     const jobId = `cad-${Date.now()}`;
     let hasPdf = false;
-    if (isPdf && fileBuf) {
-      hasPdf = await DataService.saveCadAiSourceFile(jobId, {
-        fileName: fileName || `${jobId}.pdf`,
-        mimeType: 'application/pdf',
+    if (fileBuf) {
+      const savedSource = await DataService.saveCadAiSourceFile(jobId, {
+        fileName: fileName || (isPdf ? `${jobId}.pdf` : `${jobId}.png`),
+        mimeType: isPdf ? 'application/pdf' : (fileType || 'image/png'),
         buffer: fileBuf
       });
+      if (isPdf) hasPdf = savedSource;
     }
 
     const savedJob = await DataService.createCadAiJob({
@@ -1051,6 +1066,9 @@ app.post('/api/cad-ai/analyze-upload', cadUpload.single('file'), async (req, res
       sourceFileType: fileType,
       sourcePreview,
       hasPdf,
+      hasVectorPdf,
+      hasRasterImage,
+      imageRotation,
       pdfPage,
       layers: cadResult.layers,
       entities: cadResult.entities,
@@ -1251,9 +1269,9 @@ app.delete('/api/cad-ai/jobs/:id', async (req, res) => {
   }
 });
 
-// Helper: for PDF jobs, extract full high-detail geometry (up to 30,000 vectors + 100% of Thai/English texts) for DXF/LSP export
+// Helper: for VECTOR PDF jobs only, extract full high-detail geometry (up to 30,000 vectors + 100% of Thai/English texts) for DXF/LSP export
 async function resolveFullJobForExport(job) {
-  if (!job || !job.hasPdf) return job;
+  if (!job || !job.hasPdf || job.hasVectorPdf === false || job.hasRasterImage) return job;
   try {
     const file = await DataService.getCadAiSourceFile(job.id);
     if (file && file.buffer) {
@@ -1273,7 +1291,7 @@ async function resolveFullJobForExport(job) {
   return job;
 }
 
-// Reprocess an existing PDF job to refresh vectors + all decoded Thai/English texts
+// Reprocess an existing PDF job to refresh vectors + all decoded Thai/English texts (or detect scanned image!)
 app.post('/api/cad-ai/jobs/:id/reprocess', async (req, res) => {
   try {
     const job = await DataService.getCadAiJobById(req.params.id);
@@ -1283,15 +1301,81 @@ app.post('/api/cad-ai/jobs/:id/reprocess', async (req, res) => {
     if (!file || !file.buffer) return res.status(404).json({ error: 'ไม่พบไฟล์ PDF ต้นฉบับ' });
     const scaleNum = parseInt(String(job.scale || '1:100').split(':')[1], 10) || 100;
     const pdfVec = extractVectorsFromPdfBuffer(file.buffer, scaleNum, { maxVectors: 8000, timeBudgetMs: 3500 });
+    if (pdfVec.success && pdfVec.entities.length > 0) {
+      const updated = await DataService.updateCadAiJob(job.id, {
+        entities: pdfVec.entities,
+        summary: pdfVec.message,
+        hasVectorPdf: true,
+        hasRasterImage: false,
+        engine: 'pdf-vector + native-pdfimport',
+        status: 'queued',
+        livePushId: Date.now()
+      });
+      return res.json({ success: true, job: updated });
+    }
+    const embImg = extractEmbeddedImageFromPdfBuffer(file.buffer);
     const updated = await DataService.updateCadAiJob(job.id, {
-      entities: pdfVec.entities,
-      summary: pdfVec.message,
+      hasVectorPdf: false,
+      hasRasterImage: embImg.success,
+      imageRotation: embImg.rotation || 0,
+      engine: embImg.success ? 'scanned-pdf-ocr' : 'native-pdfimport',
+      summary: embImg.success ? 'ตรวจพบ PDF ภาพสแกน — พร้อมอ่านตัวหนังสือ (ไทย/อังกฤษ) และแกะเส้น CAD อัตโนมัติ' : pdfVec.message
+    });
+    res.json({ success: true, job: updated });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Save client-side OCR + Vectorized CAD entities back into an existing job (for Scanned PDFs & Images!)
+app.put('/api/cad-ai/jobs/:id/entities', async (req, res) => {
+  try {
+    const job = await DataService.getCadAiJobById(req.params.id);
+    if (!job) return res.status(404).json({ error: 'ไม่พบงาน CAD นี้' });
+    const sanitized = sanitizeCadDrawing({
+      title: job.title,
+      scale: job.scale,
+      layers: req.body?.layers || DEFAULT_CAD_LAYERS,
+      entities: req.body?.entities || []
+    }, job.scale || '1:50');
+    const textCount = sanitized.entities.filter(e => e.type === 'TEXT').length;
+    const vecCount = sanitized.entities.length - textCount;
+    const updated = await DataService.updateCadAiJob(job.id, {
+      entities: sanitized.entities,
+      layers: sanitized.layers,
+      engine: req.body?.engine || (textCount > 0 ? 'image-trace + ocr-tha-eng' : 'image-trace'),
+      summary: req.body?.summary || `แกะเส้น CAD จากภาพ ${vecCount.toLocaleString()} เส้น + อ่านตัวหนังสือ (ไทย/อังกฤษ) ${textCount.toLocaleString()} รายการ`,
+      hasVectorPdf: false,
       status: 'queued',
       livePushId: Date.now()
     });
     res.json({ success: true, job: updated });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// Serve Extracted Raster Image from a Scanned PDF OR Uploaded Image (with X-Image-Rotation header!)
+app.get('/api/cad-ai/jobs/:id/source-image', async (req, res) => {
+  try {
+    const job = await DataService.getCadAiJobById(req.params.id);
+    const file = await DataService.getCadAiSourceFile(req.params.id);
+    if (!file || !file.buffer) return res.status(404).send('Source image not found');
+    const isPdf = (file.mimeType || '').includes('pdf') || (file.fileName || '').toLowerCase().endsWith('.pdf');
+    if (isPdf) {
+      const emb = extractEmbeddedImageFromPdfBuffer(file.buffer);
+      if (!emb.success || !emb.buffer) return res.status(404).send('No embedded image in PDF');
+      res.setHeader('Content-Type', emb.mimeType || 'image/jpeg');
+      res.setHeader('X-Image-Rotation', String(emb.rotation || job?.imageRotation || 0));
+      res.setHeader('Access-Control-Expose-Headers', 'X-Image-Rotation');
+      return res.send(emb.buffer);
+    }
+    res.setHeader('Content-Type', file.mimeType || 'image/png');
+    res.setHeader('X-Image-Rotation', String(job?.imageRotation || 0));
+    res.setHeader('Access-Control-Expose-Headers', 'X-Image-Rotation');
+    res.send(file.buffer);
+  } catch (err) {
+    res.status(500).send('ERROR: ' + err.message);
   }
 });
 
@@ -1380,7 +1464,8 @@ app.get('/api/cad-ai/live/status.txt', async (req, res) => {
     }
     const scaleNum = parseInt(String(job.scale || '1:100').split(':')[1], 10) || 100;
     const safeTitle = String(job.title || 'CAD Job').replace(/\|/g, '-').replace(/[\r\n]/g, ' ');
-    res.send(`${job.id}|${job.livePushId || job.updatedAt || '1'}|${safeTitle}|${job.status || 'queued'}|${job.hasPdf ? '1' : '0'}|${scaleNum}|${job.pdfPage || 1}`);
+    const useNativePdf = (job.hasPdf && job.hasVectorPdf !== false && !job.hasRasterImage) ? '1' : '0';
+    res.send(`${job.id}|${job.livePushId || job.updatedAt || '1'}|${safeTitle}|${job.status || 'queued'}|${useNativePdf}|${scaleNum}|${job.pdfPage || 1}`);
   } catch (err) {
     res.status(500).send('ERROR|0|Server error|error|0|100|1');
   }
