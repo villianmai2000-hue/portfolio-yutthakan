@@ -259,6 +259,8 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
     note: '',
     isReusedOffcut: false,
     reusedOffcutId: '',
+    useCustomPiecesPerBar: false,
+    customPiecesPerBar: 1,
     // Category specific
     subCategory: 'H-Beam',
     customType: false,
@@ -730,7 +732,12 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
       };
     }
 
-    const P = Math.max(1, Math.floor(sLen / cLen));
+    const maxPiecesPerBar = Math.max(1, Math.floor((sLen / cLen) + 1e-9));
+    const useCustomPiecesPerBar = Boolean(formExtra.useCustomPiecesPerBar);
+    const requestedCustomPieces = Math.floor(Number(formExtra.customPiecesPerBar) || 0);
+    const P = (useCustomPiecesPerBar && requestedCustomPieces >= 1)
+      ? Math.min(maxPiecesPerBar, requestedCustomPieces)
+      : maxPiecesPerBar;
     const standardBarsNeeded = Math.ceil(count / P);
     const totalStandardLength = Number((standardBarsNeeded * sLen).toFixed(2));
     const totalScrapLength = Number(Math.max(0, totalStandardLength - totalCutLength).toFixed(2));
@@ -771,6 +778,9 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
 
     return {
       piecesPerBar: P,
+      maxPiecesPerBar,
+      useCustomPiecesPerBar,
+      customPiecesPerBar: P,
       standardBarsNeeded,
       offcutPerBar: Number(offcutPerBar.toFixed(2)),
       offcutQuantity,
@@ -822,6 +832,8 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
         note: '',
         isReusedOffcut: false,
         reusedOffcutId: '',
+        useCustomPiecesPerBar: false,
+        customPiecesPerBar: 1,
         subCategory: 'H-Beam',
         customType: false,
         customSize: '',
@@ -1408,6 +1420,8 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                             note: '',
                             isReusedOffcut: false,
                             reusedOffcutId: '',
+                            useCustomPiecesPerBar: false,
+                            customPiecesPerBar: 1,
                             subCategory: 'H-Beam',
                             customType: false,
                             customSize: '',
@@ -2062,6 +2076,11 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                                             ดึงเศษมาใช้
                                           </span>
                                         )}
+                                        {item.useCustomPiecesPerBar && !item.isReusedOffcut && (
+                                          <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
+                                            ✂️ กำหนดตัด {pieces} ท่อน/เส้น
+                                          </span>
+                                        )}
                                         <span>{label}</span>
                                       </div>
                                       {(item.usedFor || item.note) && (
@@ -2150,7 +2169,13 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                                             )}
                                           </div>
                                           <span className="text-[9px] text-slate-400 mt-0.5 block">
-                                            ตัดได้ {pieces} ท่อน/เส้น
+                                            {item.useCustomPiecesPerBar && !item.isReusedOffcut ? (
+                                              <span className="text-amber-600 dark:text-amber-400 font-bold">
+                                                ✂️ กำหนดตัด {pieces} ท่อน/เส้น (เก็บเศษ)
+                                              </span>
+                                            ) : (
+                                              <>ตัดได้ {pieces} ท่อน/เส้น</>
+                                            )}
                                           </span>
                                         </>
                                       )}
@@ -2173,6 +2198,8 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                                               note: item.note || '',
                                               isReusedOffcut: Boolean(item.isReusedOffcut),
                                               reusedOffcutId: item.reusedOffcutId || '',
+                                              useCustomPiecesPerBar: Boolean(item.useCustomPiecesPerBar),
+                                              customPiecesPerBar: Number(item.customPiecesPerBar) || Number(item.piecesPerBar) || Number(item.piecesPerStandardBar) || 1,
                                               subCategory: item.subCategory || 'H-Beam',
                                               customType: Boolean(item.customType),
                                               customSize: item.customSize || '',
@@ -4628,35 +4655,259 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
 
               {/* ความยาวที่ตัดใช้ และ จำนวนท่อน (สำหรับหมวดตัดเชิงเส้น) */}
               {rebarForm.materialCategory !== 'plate' && rebarForm.materialCategory !== 'concrete' && !(rebarForm.materialCategory === 'pvc' && rebarForm.subCategory === 'fitting') && (
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold mb-1 text-slate-700 dark:text-slate-300">
-                      ความยาวที่ตัดใช้ (เมตร)
-                    </label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0.1"
-                      max={rebarForm.isReusedOffcut && selectedOffcut ? selectedOffcut.length : rebarForm.standardLength}
-                      required
-                      value={rebarForm.cutLength}
-                      onChange={(e) => setRebarForm({ ...rebarForm, cutLength: Number(e.target.value) })}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-bold"
-                    />
+                <div className="space-y-3">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold mb-1 text-slate-700 dark:text-slate-300">
+                        ความยาวที่ตัดใช้ (เมตร)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0.1"
+                        max={rebarForm.isReusedOffcut && selectedOffcut ? selectedOffcut.length : rebarForm.standardLength}
+                        required
+                        value={rebarForm.cutLength}
+                        onChange={(e) => {
+                          const nextCut = Number(e.target.value);
+                          const nextMax = nextCut > 0
+                            ? Math.max(1, Math.floor((Number(rebarForm.standardLength) / nextCut) + 1e-9))
+                            : 1;
+                          setRebarForm({
+                            ...rebarForm,
+                            cutLength: nextCut,
+                            customPiecesPerBar: rebarForm.useCustomPiecesPerBar
+                              ? Math.max(1, Math.min(nextMax, Number(rebarForm.customPiecesPerBar) || 1))
+                              : rebarForm.customPiecesPerBar
+                          });
+                        }}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold mb-1 text-slate-700 dark:text-slate-300">
+                        จำนวนท่อนที่ต้องการตัด (ท่อน)
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        required
+                        value={rebarForm.quantity}
+                        onChange={(e) => setRebarForm({ ...rebarForm, quantity: Number(e.target.value) })}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-bold"
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-xs font-semibold mb-1 text-slate-700 dark:text-slate-300">
-                      จำนวนท่อนที่ต้องการตัด (ท่อน)
-                    </label>
-                    <input
-                      type="number"
-                      min="1"
-                      required
-                      value={rebarForm.quantity}
-                      onChange={(e) => setRebarForm({ ...rebarForm, quantity: Number(e.target.value) })}
-                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-bold"
-                    />
-                  </div>
+
+                  {/* ตัวเลือกกำหนดจำนวนท่อนตัดต่อเส้นเอง (จงใจเหลือเศษยาวไว้ใช้ต่อ) */}
+                  {!rebarForm.isReusedOffcut && (() => {
+                    const sLen = Number(rebarForm.standardLength) || 12;
+                    const cLen = Number(rebarForm.cutLength) || 0;
+                    const maxP = cLen > 0 ? Math.max(1, Math.floor((sLen / cLen) + 1e-9)) : 1;
+                    const chosenP = rebarForm.useCustomPiecesPerBar
+                      ? Math.max(1, Math.min(maxP, Math.floor(Number(rebarForm.customPiecesPerBar) || 1)))
+                      : maxP;
+                    const usedPerBar = Number((chosenP * cLen).toFixed(2));
+                    const remPerBar = Number(Math.max(0, sLen - usedPerBar).toFixed(2));
+                    const autoRem = Number(Math.max(0, sLen - (maxP * cLen)).toFixed(2));
+                    const qtyNum = Math.max(1, parseInt(rebarForm.quantity) || 1);
+                    const quickOptions = [];
+                    const maxQuick = Math.min(maxP, 8);
+                    for (let p = 1; p <= maxQuick; p++) quickOptions.push(p);
+                    if (maxP > 8) quickOptions.push(maxP);
+                    const segPercent = sLen > 0 ? Math.min(100, (cLen / sLen) * 100) : 0;
+
+                    return (
+                      <div className={`p-3 rounded-2xl border transition-all space-y-2.5 ${
+                        rebarForm.useCustomPiecesPerBar
+                          ? 'bg-amber-50/80 dark:bg-amber-950/30 border-amber-300 dark:border-amber-700/80'
+                          : 'bg-slate-50/80 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700/80'
+                      }`}>
+                        <label className="flex items-start justify-between gap-2 cursor-pointer select-none">
+                          <div className="flex items-start gap-2.5">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(rebarForm.useCustomPiecesPerBar)}
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                setRebarForm({
+                                  ...rebarForm,
+                                  useCustomPiecesPerBar: checked,
+                                  customPiecesPerBar: checked
+                                    ? (maxP > 1 ? Math.max(1, maxP - 1) : 1)
+                                    : maxP
+                                });
+                              }}
+                              className="mt-0.5 w-4 h-4 rounded accent-amber-600 cursor-pointer"
+                            />
+                            <div>
+                              <div className="text-xs font-bold text-slate-800 dark:text-slate-100">
+                                ✂️ กำหนดจำนวนท่อนตัดต่อเส้นเอง (จงใจเหลือเศษยาวไว้ใช้ต่อ)
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {rebarForm.useCustomPiecesPerBar
+                                  ? `เลือกตัด ${chosenP} ท่อน/เส้น = ${usedPerBar.toFixed(2)} ม. → เหลือเศษ ${remPerBar.toFixed(2)} ม./เส้น ไว้ใช้งานต่อ`
+                                  : `ปกติตัดสูงสุดอัตโนมัติ ${maxP} ท่อน/เส้น (เหลือเศษ ${autoRem.toFixed(2)} ม./เส้น) — ติ๊กเพื่อเลือกตัดน้อยลงให้เหลือเศษยาว`}
+                              </div>
+                            </div>
+                          </div>
+                          <span className={`shrink-0 px-2 py-0.5 rounded-lg text-[10px] font-bold ${
+                            rebarForm.useCustomPiecesPerBar
+                              ? 'bg-amber-500 text-white'
+                              : 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'
+                          }`}>
+                            {rebarForm.useCustomPiecesPerBar ? `${chosenP} ท่อน/เส้น` : `อัตโนมัติ ${maxP}`}
+                          </span>
+                        </label>
+
+                        {rebarForm.useCustomPiecesPerBar && (
+                          <div className="pt-2 border-t border-amber-200/80 dark:border-amber-800/60 space-y-2.5">
+                            {maxP <= 1 ? (
+                              <div className="text-[11px] text-amber-800 dark:text-amber-300 bg-white/80 dark:bg-slate-900/60 p-2 rounded-xl border border-amber-200 dark:border-amber-800">
+                                ความยาวตัด <b>{cLen} ม.</b> จากเส้นมาตรฐาน <b>{sLen} ม.</b> ตัดได้สูงสุด <b>1 ท่อน/เส้น</b> อยู่แล้ว (เหลือเศษ <b>{remPerBar.toFixed(2)} ม./เส้น</b>)
+                              </div>
+                            ) : (
+                              <>
+                                {/* ปุ่มเลือกจำนวนท่อนต่อเส้นแบบ 1 คลิก */}
+                                <div>
+                                  <div className="text-[11px] font-semibold text-amber-900 dark:text-amber-300 mb-1.5">
+                                    เลือกแผนการตัดต่อ 1 เส้นมาตรฐาน ({sLen.toFixed(2)} ม.):
+                                  </div>
+                                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                                    {quickOptions.map((p) => {
+                                      const pUsed = Number((p * cLen).toFixed(2));
+                                      const pRem = Number(Math.max(0, sLen - pUsed).toFixed(2));
+                                      const isSelected = chosenP === p;
+                                      const isGoodOffcut = p < maxP && pRem >= 1.5;
+                                      return (
+                                        <button
+                                          key={p}
+                                          type="button"
+                                          onClick={() => setRebarForm({ ...rebarForm, customPiecesPerBar: p })}
+                                          className={`text-left px-2.5 py-2 rounded-xl border transition-all ${
+                                            isSelected
+                                              ? 'bg-amber-500 text-white border-amber-600 shadow-sm'
+                                              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 border-amber-200 dark:border-amber-800/70 hover:border-amber-400'
+                                          }`}
+                                        >
+                                          <div className="flex items-center justify-between gap-1">
+                                            <span className="text-xs font-extrabold">{p} ท่อน/เส้น</span>
+                                            {p === maxP ? (
+                                              <span className={`text-[9px] px-1.5 py-0.5 rounded font-bold ${isSelected ? 'bg-white/20 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-500'}`}>
+                                                สูงสุด
+                                              </span>
+                                            ) : isGoodOffcut ? (
+                                              <span className={`text-[9px] px-1.5 py-0.5 rounded font-bold ${isSelected ? 'bg-white/25 text-white' : 'bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300'}`}>
+                                                เก็บเศษยาว
+                                              </span>
+                                            ) : null}
+                                          </div>
+                                          <div className={`text-[10px] mt-0.5 ${isSelected ? 'text-amber-50' : 'text-slate-500 dark:text-slate-400'}`}>
+                                            ตัด {pUsed.toFixed(2)} ม. • เหลือ <b className={isSelected ? 'text-white' : 'text-amber-600 dark:text-amber-400'}>{pRem.toFixed(2)} ม.</b>
+                                          </div>
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+
+                                {/* ช่องกำหนดจำนวนท่อน/เส้นเอง และ ช่องระบุจำนวนเส้นมาตรฐานตรงๆ */}
+                                <div className="grid grid-cols-2 gap-2">
+                                  <div>
+                                    <label className="block text-[10px] font-semibold text-amber-900 dark:text-amber-300 mb-1">
+                                      ระบุจำนวนท่อน/เส้นเอง (1–{maxP})
+                                    </label>
+                                    <input
+                                      type="number"
+                                      min="1"
+                                      max={maxP}
+                                      value={chosenP}
+                                      onChange={(e) => {
+                                        const val = Math.max(1, Math.min(maxP, Math.floor(Number(e.target.value) || 1)));
+                                        setRebarForm({ ...rebarForm, customPiecesPerBar: val });
+                                      }}
+                                      className="w-full px-2.5 py-1.5 text-xs font-bold rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900"
+                                    />
+                                  </div>
+                                  <div>
+                                    <label className="block text-[10px] font-semibold text-amber-900 dark:text-amber-300 mb-1">
+                                      หรือระบุจำนวนเส้นที่นำมาตัด (เส้น)
+                                    </label>
+                                    <input
+                                      type="number"
+                                      min="1"
+                                      value={currentCalc.standardBarsNeeded || 1}
+                                      onChange={(e) => {
+                                        const bars = Math.max(1, Math.floor(Number(e.target.value) || 1));
+                                        setRebarForm({ ...rebarForm, quantity: bars * chosenP });
+                                      }}
+                                      className="w-full px-2.5 py-1.5 text-xs font-bold rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900"
+                                    />
+                                  </div>
+                                </div>
+
+                                {/* แถบภาพจำลองการตัดต่อ 1 เส้น */}
+                                <div className="space-y-1">
+                                  <div className="w-full h-5 rounded-lg overflow-hidden flex border border-amber-300 dark:border-amber-700 bg-slate-200 dark:bg-slate-800 text-[10px] font-bold">
+                                    {chosenP <= 12 ? (
+                                      Array.from({ length: chosenP }).map((_, idx) => (
+                                        <div
+                                          key={idx}
+                                          style={{ width: `${segPercent}%` }}
+                                          className="bg-emerald-500 text-white flex items-center justify-center border-r border-emerald-700/40 truncate px-0.5"
+                                          title={`ท่อนที่ ${idx + 1}: ${cLen} ม.`}
+                                        >
+                                          {chosenP <= 6 ? `${cLen}ม.` : ''}
+                                        </div>
+                                      ))
+                                    ) : (
+                                      <div
+                                        style={{ width: `${Math.min(100, (usedPerBar / sLen) * 100)}%` }}
+                                        className="bg-emerald-500 text-white flex items-center justify-center border-r border-emerald-700/40 truncate px-1"
+                                        title={`ตัด ${chosenP} ท่อน × ${cLen} ม. = ${usedPerBar.toFixed(2)} ม.`}
+                                      >
+                                        ตัด {chosenP} ท่อน ({usedPerBar.toFixed(2)} ม.)
+                                      </div>
+                                    )}
+                                    {remPerBar > 0 && (
+                                      <div
+                                        className="bg-amber-400 text-amber-950 flex-1 flex items-center justify-center truncate px-1"
+                                        title={`เศษเหลือไว้ใช้ต่อ: ${remPerBar.toFixed(2)} ม.`}
+                                      >
+                                        เศษ {remPerBar.toFixed(2)} ม.
+                                      </div>
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] text-amber-900 dark:text-amber-200 bg-white/80 dark:bg-slate-900/60 px-2.5 py-1.5 rounded-xl border border-amber-200/80 dark:border-amber-800/70 space-y-0.5">
+                                    <div>
+                                      • ต่อ 1 เส้น ({sLen} ม.): ตัด <b>{chosenP} ท่อน × {cLen} ม. = {usedPerBar.toFixed(2)} ม.</b> → เหลือเศษ <b className="text-amber-600 dark:text-amber-400">{remPerBar.toFixed(2)} ม./เส้น</b>
+                                    </div>
+                                    <div>
+                                      • ตัดทั้งหมด <b>{qtyNum} ท่อน</b> → ใช้เหล็ก <b>{currentCalc.standardBarsNeeded} เส้น</b> → เหลือเศษเข้าคลัง <b className="text-amber-600 dark:text-amber-400">{currentCalc.offcutDisplay}</b>
+                                    </div>
+                                    {qtyNum % chosenP !== 0 && (
+                                      <div className="pt-1 flex items-center justify-between gap-2 flex-wrap">
+                                        <span className="text-[10px] text-amber-700 dark:text-amber-300">
+                                          ⚠️ จำนวน {qtyNum} ท่อน หาร {chosenP} ไม่ลงตัว (เส้นสุดท้ายจะเหลือเศษต่างจาก {remPerBar.toFixed(2)} ม.)
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => setRebarForm({ ...rebarForm, quantity: currentCalc.standardBarsNeeded * chosenP })}
+                                          className="px-2 py-0.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-bold"
+                                        >
+                                          ปรับเป็น {currentCalc.standardBarsNeeded * chosenP} ท่อน ({currentCalc.standardBarsNeeded} เส้นลงตัว)
+                                        </button>
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
 
@@ -4723,7 +4974,14 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                   </div>
                 ) : (
                   <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-700 dark:text-slate-300">
-                    <div>ตัดได้ต่อเส้น: <b>{currentCalc.piecesPerBar} ท่อน</b></div>
+                    <div>
+                      ตัดได้ต่อเส้น: <b>{currentCalc.piecesPerBar} ท่อน</b>
+                      {rebarForm.useCustomPiecesPerBar && !rebarForm.isReusedOffcut && (
+                        <span className="ml-1 px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-900/50 text-amber-700 dark:text-amber-300 text-[10px] font-bold">
+                          กำหนดเอง
+                        </span>
+                      )}
+                    </div>
                     <div>ต้องใช้เส้นมาตรฐาน: <b className="text-emerald-600 dark:text-emerald-400 font-bold">{currentCalc.standardBarsNeeded} เส้น</b></div>
                     <div>เศษเหลือต่อเส้น: <b className="text-amber-600 font-bold">{currentCalc.offcutDisplay || `${currentCalc.offcutPerBar} ม.`}</b></div>
                     <div>จำนวนท่อนเศษที่เกิด: <b className="text-amber-600 font-bold">{currentCalc.offcutQuantity || 0} ท่อน</b></div>

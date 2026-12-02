@@ -581,7 +581,13 @@ export function calculateRebarMetrics(data) {
 
   // 3. หมวดงานที่ตัดเป็นความยาวเชิงเส้น (เหล็กเส้น, เหล็กบีม, เหล็กกล่อง, ตัวซี, ท่อกลม, ท่อ PVC เส้นตรง)
   const weightPerMeter = Number(data.unitWeight) || getUnitWeight(rebarType, 2.47);
-  let piecesPerStandardBar = Math.max(1, Math.floor(standardLength / cutLength));
+  const maxPiecesPerBar = Math.max(1, Math.floor((standardLength / cutLength) + 1e-9));
+  const useCustomPiecesPerBar = Boolean(!isReused && data.useCustomPiecesPerBar);
+  const requestedCustomPieces = Math.floor(Number(data.customPiecesPerBar) || 0);
+  let piecesPerStandardBar = (useCustomPiecesPerBar && requestedCustomPieces >= 1)
+    ? Math.min(maxPiecesPerBar, requestedCustomPieces)
+    : maxPiecesPerBar;
+  const customPiecesPerBar = useCustomPiecesPerBar ? piecesPerStandardBar : maxPiecesPerBar;
   let barsNeeded = 0;
   let totalCutLength = Number((cutLength * quantity).toFixed(2));
   let totalMaterialLength = 0;
@@ -665,6 +671,9 @@ export function calculateRebarMetrics(data) {
     quantity,
     piecesPerBar: piecesPerStandardBar,
     piecesPerStandardBar,
+    maxPiecesPerBar,
+    useCustomPiecesPerBar,
+    customPiecesPerBar,
     standardBarsNeeded: barsNeeded,
     barsNeeded,
     offcutPerBar,
@@ -1331,6 +1340,32 @@ export const DataService = {
         { id },
         { $set: calculated }
       );
+      // ซิงก์เศษเหล็กสถานะ available ที่ผูกกับรายการนี้ให้ตรงตามการแก้ไขล่าสุด
+      if (!calculated.isReusedOffcut && calculated.materialCategory !== 'plate' && calculated.materialCategory !== 'concrete') {
+        try {
+          await database.collection('rebar_offcuts').deleteMany({
+            status: 'available',
+            $or: [{ rebarItemId: id }, { sourceItemId: id }]
+          });
+          if (calculated.totalOffcutLength > 0 && calculated.offcutPiecesList && calculated.offcutPiecesList.length > 0) {
+            for (const off of calculated.offcutPiecesList) {
+              await this.createRebarOffcut({
+                sourceLabel: calculated.label,
+                group: calculated.group,
+                rebarType: calculated.rebarType,
+                length: off.length,
+                quantity: off.quantity,
+                unitWeight: calculated.weightPerMeter,
+                usedFor: calculated.usedFor || '',
+                rebarItemId: calculated.id,
+                sourceItemId: calculated.id
+              });
+            }
+          }
+        } catch (e) {
+          console.warn('Error syncing linked offcuts on update in db:', e.message);
+        }
+      }
       return calculated;
     }
     const items = readLocalJson('rebar_items', DEFAULT_REBAR_ITEMS);
@@ -1338,6 +1373,29 @@ export const DataService = {
     if (idx !== -1) {
       items[idx] = calculated;
       writeLocalJson('rebar_items', items);
+      // ซิงก์เศษเหล็กสถานะ available ที่ผูกกับรายการนี้ในโหมด Local JSON
+      if (!calculated.isReusedOffcut && calculated.materialCategory !== 'plate' && calculated.materialCategory !== 'concrete') {
+        const offcuts = readLocalJson('rebar_offcuts', DEFAULT_REBAR_OFFCUTS);
+        const keptOffcuts = offcuts.filter(o =>
+          o.status !== 'available' || (o.rebarItemId !== id && o.sourceItemId !== id)
+        );
+        writeLocalJson('rebar_offcuts', keptOffcuts);
+        if (calculated.totalOffcutLength > 0 && calculated.offcutPiecesList && calculated.offcutPiecesList.length > 0) {
+          for (const off of calculated.offcutPiecesList) {
+            await this.createRebarOffcut({
+              sourceLabel: calculated.label,
+              group: calculated.group,
+              rebarType: calculated.rebarType,
+              length: off.length,
+              quantity: off.quantity,
+              unitWeight: calculated.weightPerMeter,
+              usedFor: calculated.usedFor || '',
+              rebarItemId: calculated.id,
+              sourceItemId: calculated.id
+            });
+          }
+        }
+      }
       return calculated;
     }
     return null;
@@ -1407,12 +1465,13 @@ export const DataService = {
   async createRebarOffcut(data) {
     const offcutLength = Number(data.length) || 1.0;
     const rebarType = (data.rebarType || data.barType || 'DB20').toUpperCase().trim();
-    const unitWeight = REBAR_UNIT_WEIGHTS[rebarType] || 2.47;
+    const unitWeight = Number(data.unitWeight) || REBAR_UNIT_WEIGHTS[rebarType] || getUnitWeight(rebarType, 2.47);
     const weightKg = Number((offcutLength * (Number(data.quantity) || 1) * unitWeight).toFixed(2));
 
     const newOffcut = {
       id: `offcut-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
       sourceLabel: data.sourceLabel || 'เศษจากการตัดเหล็ก',
+      group: data.group || '',
       rebarType,
       barType: rebarType,
       length: offcutLength,
@@ -1423,6 +1482,7 @@ export const DataService = {
       usedFor: data.usedFor || '',
       usedAt: data.status === 'used' ? new Date().toISOString() : null,
       rebarItemId: data.rebarItemId || null,
+      sourceItemId: data.sourceItemId || data.rebarItemId || null,
       createdAt: new Date().toISOString()
     };
 
