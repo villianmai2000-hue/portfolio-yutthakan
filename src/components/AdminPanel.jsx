@@ -217,6 +217,57 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
   const [summaryTabFilter, setSummaryTabFilter] = useState('all'); // 'all', 'rebar', 'concrete', 'beam', 'plate', 'box_c_pipe', 'pvc'
   const [showPerGroupBreakdown, setShowPerGroupBreakdown] = useState(false);
 
+  // ไฮไลต์ไฟชี้ตำแหน่งแถวในตาราง BBS พร้อมกระพริบก่อนหายไปอัตโนมัติ (ข้อ 5)
+  const [highlightedRowId, setHighlightedRowId] = useState(null);
+  const [highlightPhase, setHighlightPhase] = useState('idle'); // 'idle' | 'solid' | 'blinking'
+  const highlightTimersRef = React.useRef([]);
+
+  const jumpToBbsRow = (targetItemId) => {
+    if (!targetItemId) return;
+    highlightTimersRef.current.forEach(t => clearTimeout(t));
+    highlightTimersRef.current = [];
+
+    const targetItem = rebarItems.find(it => it.id === targetItemId);
+    if (!targetItem) {
+      showFeedback('info', 'ไม่พบแถวปลายทางในตาราง (อาจถูกลบออกไปแล้ว)');
+      return;
+    }
+
+    if (rebarSubTab !== 'bbs') setRebarSubTab('bbs');
+    // หากแถวปลายทางถูกซ่อนด้วยฟิลเตอร์อยู่ ให้เคลียร์ฟิลเตอร์อัตโนมัติเพื่อให้เลื่อนไปชี้ได้ทันที
+    const itemGrp = targetItem.group || targetItem.category || 'งานโครงสร้างทั่วไป';
+    const itemSz = (targetItem.rebarType || targetItem.barType || '').toUpperCase();
+    const needResetFilter =
+      (selectedRebarGroup !== 'ทั้งหมด' && selectedRebarGroup !== itemGrp) ||
+      (selectedRebarSize !== 'ทั้งหมด' && selectedRebarSize !== itemSz);
+    if (needResetFilter) {
+      setSelectedRebarGroup('ทั้งหมด');
+      setSelectedRebarSize('ทั้งหมด');
+    }
+
+    const triggerHighlight = () => {
+      const el = document.getElementById(`bbs-row-${targetItemId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+      setHighlightedRowId(targetItemId);
+      setHighlightPhase('solid');
+
+      // แสดงไฟนิ่งชัดเจน 2.2 วินาที แล้วกระพริบเตือน 3 รอบก่อนจางหายไปอัตโนมัติ
+      const tBlink = setTimeout(() => {
+        setHighlightPhase('blinking');
+      }, 2200);
+      const tClear = setTimeout(() => {
+        setHighlightedRowId(null);
+        setHighlightPhase('idle');
+      }, 4150);
+      highlightTimersRef.current.push(tBlink, tClear);
+    };
+
+    const tStart = setTimeout(triggerHighlight, needResetFilter || rebarSubTab !== 'bbs' ? 120 : 20);
+    highlightTimersRef.current.push(tStart);
+  };
+
   // ซิงก์แท็บปัจจุบันลง localStorage และ URL hash ทันทีที่เปลี่ยนแท็บ
   useEffect(() => {
     if (activeTab) {
@@ -427,8 +478,9 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
       const cutLen = Number(item.cutLength) || 0;
       const qty = Number(item.quantity) || 1;
       const unitWeight = REBAR_WEIGHTS[type] || 2.47;
-      const isNoNewBar = Boolean(item.isReusedOffcut || item.isComboSecondary);
-      const barsNeeded = isNoNewBar ? 0 : (item.standardBarsNeeded !== undefined ? item.standardBarsNeeded : (item.barsNeeded || 0));
+      const rawBars = item.standardBarsNeeded !== undefined ? Number(item.standardBarsNeeded) : (Number(item.barsNeeded) || 0);
+      const isNoNewBar = Boolean(item.isComboSecondary || (item.isReusedOffcut && !(rawBars > 0)));
+      const barsNeeded = isNoNewBar ? 0 : rawBars;
       const cutMeters = cutLen * qty;
       const cutWeightKg = cutMeters * unitWeight;
 
@@ -739,24 +791,89 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
 
     if (isReused) {
       const initial = Number(offcutInitialLen) || cLen;
-      const remPerBar = Math.max(0, Number((initial - cLen).toFixed(2)));
-      const totalMat = Number((initial * count).toFixed(2));
-      const totalRem = Number((remPerBar * count).toFixed(2));
-      const offQty = remPerBar >= 0.1 ? count : 0;
+      const piecesPerOffcutBar = Math.max(1, Math.floor((initial / cLen) + 1e-9));
+      const availOffcutBars = formExtra.offcutAvailableQty !== undefined && formExtra.offcutAvailableQty !== null
+        ? Math.max(0, parseInt(formExtra.offcutAvailableQty) || 0)
+        : count;
+      const maxPiecesFromOffcut = availOffcutBars * piecesPerOffcutBar;
+      const offcutPiecesUsed = Math.min(count, maxPiecesFromOffcut);
+      const offcutBarsConsumed = offcutPiecesUsed > 0 ? Math.ceil(offcutPiecesUsed / piecesPerOffcutBar) : 0;
+      const overflowQuantity = Math.max(0, count - offcutPiecesUsed);
+
+      const mergedMap = new Map();
+      const addRem = (len, cnt) => {
+        if (len >= 0.1 && cnt > 0) {
+          const k = Number(len.toFixed(2));
+          mergedMap.set(k, (mergedMap.get(k) || 0) + cnt);
+        }
+      };
+
+      if (offcutPiecesUsed > 0) {
+        if (offcutPiecesUsed % piecesPerOffcutBar === 0) {
+          addRem(Math.max(0, initial - (piecesPerOffcutBar * cLen)), offcutBarsConsumed);
+        } else {
+          const fullOff = offcutBarsConsumed - 1;
+          addRem(Math.max(0, initial - (piecesPerOffcutBar * cLen)), fullOff);
+          const lastOffPcs = offcutPiecesUsed - (fullOff * piecesPerOffcutBar);
+          addRem(Math.max(0, initial - (lastOffPcs * cLen)), 1);
+        }
+      }
+
+      const maxPiecesPerBar = Math.max(1, Math.floor((sLen / cLen) + 1e-9));
+      const useCustomPiecesPerBar = Boolean(formExtra.useCustomPiecesPerBar);
+      const requestedCustomPieces = Math.floor(Number(formExtra.customPiecesPerBar) || 0);
+      const P_new = (useCustomPiecesPerBar && requestedCustomPieces >= 1)
+        ? Math.min(maxPiecesPerBar, requestedCustomPieces)
+        : maxPiecesPerBar;
+
+      let standardBarsNeeded = 0;
+      if (overflowQuantity > 0) {
+        standardBarsNeeded = Math.ceil(overflowQuantity / P_new);
+        if (overflowQuantity % P_new === 0) {
+          addRem(Math.max(0, sLen - (P_new * cLen)), standardBarsNeeded);
+        } else {
+          const fullBars = standardBarsNeeded - 1;
+          addRem(Math.max(0, sLen - (P_new * cLen)), fullBars);
+          const lastPcs = overflowQuantity - (fullBars * P_new);
+          addRem(Math.max(0, sLen - (lastPcs * cLen)), 1);
+        }
+      }
+
+      const offcutPiecesList = Array.from(mergedMap.entries()).map(([length, quantity]) => ({ length, quantity }));
+      const offcutQuantity = offcutPiecesList.reduce((acc, o) => acc + o.quantity, 0);
+      const offcutPerBar = offcutPiecesList.length > 0 ? offcutPiecesList[0].length : 0;
+      let offcutDisplay = '0 ม. (พอดีเป๊ะ!)';
+      if (offcutPiecesList.length === 1) {
+        offcutDisplay = `${offcutPiecesList[0].length} ม. (${offcutPiecesList[0].quantity} ท่อน)`;
+      } else if (offcutPiecesList.length > 1) {
+        offcutDisplay = offcutPiecesList.map(o => `${o.length} ม. (${o.quantity} ท่อน)`).join(' + ');
+      }
+
+      const totalOffcutMat = Number((initial * offcutBarsConsumed).toFixed(2));
+      const totalOrderMat = Number((standardBarsNeeded * sLen).toFixed(2));
+      const totalMat = Number((totalOffcutMat + totalOrderMat).toFixed(2));
+      const totalRem = Number(offcutPiecesList.reduce((acc, o) => acc + (o.length * o.quantity), 0).toFixed(2));
+
       return {
-        piecesPerBar: 1,
-        maxPiecesPerBar: 1,
-        standardBarsNeeded: 0,
-        offcutPerBar: remPerBar,
-        offcutQuantity: offQty,
-        offcutDisplay: remPerBar >= 0.1 ? `${remPerBar} ม. (${count} ท่อน)` : '0 ม. (พอดีเป๊ะ!)',
+        piecesPerBar: overflowQuantity > 0 ? P_new : piecesPerOffcutBar,
+        maxPiecesPerBar,
+        useCustomPiecesPerBar: Boolean(useCustomPiecesPerBar && overflowQuantity > 0),
+        customPiecesPerBar: P_new,
+        standardBarsNeeded,
+        offcutPiecesUsed,
+        offcutBarsConsumed,
+        overflowQuantity,
+        offcutPerBar,
+        offcutQuantity,
+        offcutPiecesList,
+        offcutDisplay,
         totalCutLength,
-        totalStandardLength: totalMat,
+        totalStandardLength: totalOrderMat,
         totalScrapLength: totalRem,
         scrapPercent: totalMat > 0 ? Number(((totalRem / totalMat) * 100).toFixed(1)) : 0,
         unitWeight,
         totalWeightKg: Number((totalCutLength * unitWeight).toFixed(2)),
-        totalBarWeightKg: Number((totalMat * unitWeight).toFixed(2))
+        totalBarWeightKg: Number((totalOrderMat * unitWeight).toFixed(2))
       };
     }
 
@@ -851,7 +968,10 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
     try {
       const payload = {
         ...rebarForm,
-        ...(rebarForm.isReusedOffcut && selectedOffcut ? { offcutInitialLength: Number(selectedOffcut.length) } : {}),
+        ...(rebarForm.isReusedOffcut && selectedOffcut ? {
+          offcutInitialLength: Number(selectedOffcut.length),
+          offcutAvailableQty: Math.max(0, parseInt(selectedOffcut.quantity ?? 0) || 0)
+        } : {}),
         ...(rebarForm.enableComboCut && !editingRebarItem ? {
           comboGroup: rebarForm.comboGroup || rebarForm.group,
           comboLabel: rebarForm.comboLabel || `ตัดผสมจาก ${rebarForm.label || rebarForm.rebarType} (${rebarForm.comboCutLength} ม.)`
@@ -1165,17 +1285,26 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
     }
   };
 
-  // Available offcuts for reuse dropdown & Smart Auto-Match (เรียงเศษที่ความยาวพอดีเป๊ะขึ้นก่อน)
+  // Available offcuts for reuse dropdown & Smart Auto-Match (เรียงเศษที่ความยาวพอดีเป๊ะขึ้นก่อน และไม่แสดงรายการที่เหลือ 0 ท่อน)
   const normalizedFormType = (rebarForm.rebarType || '').toUpperCase().trim();
   const targetCutLengthNum = Number(rebarForm.cutLength) || 0;
-  const availableOffcutsForType = rebarOffcuts
+  const allAvailableOffcutsForType = rebarOffcuts
     .filter((o) => {
       if (o.status !== 'available') return false;
       const oType = (o.rebarType || o.barType || '').toUpperCase().trim();
-      const oQty = Number(o.quantity) || 1;
-      return oType === normalizedFormType && oQty > 0 && Number(o.length) + 1e-9 >= targetCutLengthNum;
+      const oQty = Number(o.quantity ?? 0);
+      return oType === normalizedFormType && oQty > 0;
     })
-    .sort((a, b) => (Number(a.length) - targetCutLengthNum) - (Number(b.length) - targetCutLengthNum));
+    .sort((a, b) => {
+      const aFits = Number(a.length) + 1e-9 >= targetCutLengthNum;
+      const bFits = Number(b.length) + 1e-9 >= targetCutLengthNum;
+      if (aFits !== bFits) return aFits ? -1 : 1;
+      if (aFits) return (Number(a.length) - targetCutLengthNum) - (Number(b.length) - targetCutLengthNum);
+      return Number(b.length) - Number(a.length);
+    });
+  const availableOffcutsForType = allAvailableOffcutsForType.filter(
+    o => Number(o.length) + 1e-9 >= targetCutLengthNum
+  );
 
   const selectedOffcut = rebarOffcuts.find(o => o.id === rebarForm.reusedOffcutId);
   const currentCalc = calculateRebarMetrics(
@@ -1185,7 +1314,10 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
     rebarForm.rebarType,
     rebarForm.isReusedOffcut,
     selectedOffcut?.length,
-    rebarForm
+    {
+      ...rebarForm,
+      offcutAvailableQty: selectedOffcut ? Math.max(0, parseInt(selectedOffcut.quantity ?? 0) || 0) : undefined
+    }
   );
 
   // คำนวณ Live Preview สำหรับโหมดตัดผสม 2 ความยาวในเส้นเดียว (1D Combo Nesting)
@@ -1266,24 +1398,27 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
     };
   })();
 
-  // เปิดหน้าต่างถอดวัสดุโดยเลือกใช้เศษเหล็กท่อนนี้จากคลังทันที (1 คลิก)
-  const handleStartUseOffcut = (offcut) => {
-    const oType = (offcut.rebarType || offcut.barType || 'DB20').trim();
+  // เปิดหน้าต่างถอดวัสดุโดยเลือกใช้เศษเหล็กท่อนนี้จากคลังทันที (1 คลิก — รองรับทั้งจากแท็บคลังเศษและจากวงกลมสีเขียวในตาราง BBS)
+  const handleStartUseOffcut = (offcut, sourceItem = null) => {
+    if (!offcut) return;
+    const oType = (offcut.rebarType || offcut.barType || sourceItem?.rebarType || 'DB20').trim();
     const isRebarType = /^(RB|DB)\d+/i.test(oType);
     const isBeamType = /^(H|I|WF)[-\s]/i.test(oType);
     const isPvcType = /PVC|ท่อ|ชั้น/i.test(oType);
-    const detectedCategory = isRebarType ? 'rebar' : (isBeamType ? 'beam' : (isPvcType ? 'pvc' : 'box_c_pipe'));
+    const detectedCategory = sourceItem?.materialCategory || (isRebarType ? 'rebar' : (isBeamType ? 'beam' : (isPvcType ? 'pvc' : 'box_c_pipe')));
+    const availQty = Math.max(1, parseInt(offcut.quantity ?? 0) || 1);
+    const srcLabel = sourceItem?.label || offcut.sourceLabel || 'คลังเศษ';
     setEditingRebarItem(null);
     setRebarForm({
       ...rebarForm,
-      group: offcut.group || availableRebarGroups[0] || 'งานเสา',
-      label: offcut.usedFor || '',
+      group: sourceItem?.group || offcut.group || availableRebarGroups[0] || 'งานเสา',
+      label: '',
       materialCategory: detectedCategory,
       rebarType: oType,
-      standardLength: detectedCategory === 'pvc' ? 4 : (detectedCategory === 'box_c_pipe' ? 6 : 10),
+      standardLength: Number(sourceItem?.standardLength) || (detectedCategory === 'pvc' ? 4 : (detectedCategory === 'box_c_pipe' ? 6 : 12)),
       cutLength: Number(offcut.length) || 1.0,
-      quantity: Math.max(1, Number(offcut.quantity) || 1),
-      usedFor: `นำเศษจาก ${offcut.sourceLabel || 'คลังเศษ'} มาใช้`,
+      quantity: availQty,
+      usedFor: `ดึงเศษจาก ${srcLabel}`,
       note: '',
       isReusedOffcut: true,
       reusedOffcutId: offcut.id,
@@ -1316,8 +1451,8 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
   const usableOffcutsList = availableOffcutsAll.filter(o => Number(o.length) >= minUsableOffcutLength);
   const shortScrapOffcutsList = availableOffcutsAll.filter(o => Number(o.length) < minUsableOffcutLength);
   const usedOffcutsList = rebarOffcuts.filter(o => o.status === 'used');
-  const sumOffcutPieces = (list) => list.reduce((s, o) => s + (Math.max(1, Number(o.quantity) || 1)), 0);
-  const sumOffcutMeters = (list) => Number(list.reduce((s, o) => s + ((Number(o.length) || 0) * Math.max(1, Number(o.quantity) || 1)), 0).toFixed(2));
+  const sumOffcutPieces = (list) => list.reduce((s, o) => s + (o.status === 'used' ? (Number(o.usedQuantity || o.originalQuantity || o.quantity) || 1) : Number(o.quantity ?? 0)), 0);
+  const sumOffcutMeters = (list) => Number(list.reduce((s, o) => s + ((Number(o.length) || 0) * (o.status === 'used' ? (Number(o.usedQuantity || o.originalQuantity || o.quantity) || 1) : Number(o.quantity ?? 0))), 0).toFixed(2));
   const sumOffcutWeight = (list) => Number(list.reduce((s, o) => s + (Number(o.weightKg) || 0), 0).toFixed(2));
   const availableOffcutTypes = Array.from(new Set(rebarOffcuts.map(o => (o.rebarType || o.barType || '').toUpperCase().trim()).filter(Boolean)))
     .sort((a, b) => getRebarSortRank(a) - getRebarSortRank(b));
@@ -2238,8 +2373,74 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                                 const label = item.label || item.member || 'ชิ้นส่วน';
                                 const groupName = item.group || item.category || 'งานโครงสร้างทั่วไป';
 
+                                // ค้นหาเศษในคลังที่เชื่อมโยงกับแถวนี้ เพื่อแสดงวงกลม 🟢/🔴 (ข้อ 3-4) และกล่องปลายทางที่ดึงเศษไปใช้ (ข้อ 5)
+                                const linkedOffcutsById = rebarOffcuts.filter(o => o.rebarItemId === item.id || o.sourceItemId === item.id);
+                                const linkedOffcuts = linkedOffcutsById.length > 0
+                                  ? linkedOffcutsById
+                                  : (!item.isReusedOffcut
+                                      ? rebarOffcuts.filter(o =>
+                                          (o.sourceLabel || '').trim() === (label || '').trim() &&
+                                          (o.rebarType || o.barType || '').toUpperCase().trim() === barType.toUpperCase().trim()
+                                        )
+                                      : []);
+                                const linkedOffcutIdSet = new Set(linkedOffcuts.map(o => o.id));
+                                const availableLinkedOffcuts = linkedOffcuts
+                                  .filter(o => o.status === 'available' && Number(o.quantity ?? 0) > 0)
+                                  .sort((a, b) => Number(b.length) - Number(a.length));
+                                const totalAvailOffcutQty = availableLinkedOffcuts.reduce((s, o) => s + Number(o.quantity ?? 0), 0);
+                                const isOffcutAvailable = availableLinkedOffcuts.length > 0 && totalAvailOffcutQty > 0;
+                                const isOffcutDepleted = linkedOffcuts.length > 0 && totalAvailOffcutQty === 0;
+                                const bestAvailOffcut = availableLinkedOffcuts[0] || null;
+
+                                // รายการปลายทางที่ดึงเศษจากแถวนี้ไปใช้ (สำหรับกล่องสี่เหลี่ยมใต้เศษเหลือ/เส้น กดแล้วไฟกระพริบชี้แถว!)
+                                const consumerMap = new Map();
+                                rebarItems.forEach((consumer) => {
+                                  if (consumer.id !== item.id && consumer.reusedOffcutId && linkedOffcutIdSet.has(consumer.reusedOffcutId)) {
+                                    consumerMap.set(consumer.id, {
+                                      itemId: consumer.id,
+                                      label: consumer.label || consumer.member || 'รายการที่ดึงเศษไปใช้',
+                                      usedQty: Number(consumer.offcutBarsConsumed || consumer.offcutPiecesUsed || consumer.quantity || 0)
+                                    });
+                                  }
+                                });
+                                linkedOffcuts.forEach((o) => {
+                                  if (Array.isArray(o.usages)) {
+                                    o.usages.forEach((u) => {
+                                      if (u.itemId && !consumerMap.has(u.itemId)) {
+                                        const liveConsumer = rebarItems.find(it => it.id === u.itemId);
+                                        if (liveConsumer) {
+                                          consumerMap.set(u.itemId, {
+                                            itemId: u.itemId,
+                                            label: liveConsumer.label || u.itemLabel || 'รายการที่ดึงเศษไปใช้',
+                                            usedQty: Number(u.usedQty || 0)
+                                          });
+                                        }
+                                      }
+                                    });
+                                  }
+                                });
+                                const consumerLinks = Array.from(consumerMap.values());
+                                const manualUsedDest = consumerLinks.length === 0
+                                  ? linkedOffcuts.map(o => (o.usedFor || '').trim()).filter(Boolean).join(', ')
+                                  : '';
+                                const sourceOffcutForConsumer = item.isReusedOffcut && item.reusedOffcutId
+                                  ? rebarOffcuts.find(o => o.id === item.reusedOffcutId)
+                                  : null;
+                                const resolvedSourceItemId = item.reusedSourceItemId || sourceOffcutForConsumer?.sourceItemId || sourceOffcutForConsumer?.rebarItemId || null;
+                                const resolvedSourceLabel = item.reusedSourceLabel || sourceOffcutForConsumer?.sourceLabel || '';
+
+                                const isRowHighlighted = highlightedRowId === item.id;
+
                                 return (
-                                  <tr key={item.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors">
+                                  <tr
+                                    key={item.id}
+                                    id={`bbs-row-${item.id}`}
+                                    className={`transition-colors ${
+                                      isRowHighlighted
+                                        ? (highlightPhase === 'blinking' ? 'bbs-row-blink-fade' : 'bbs-row-spotlight')
+                                        : 'hover:bg-slate-50/80 dark:hover:bg-slate-800/40'
+                                    }`}
+                                  >
                                     <td className="p-3 font-semibold text-slate-900 dark:text-white">
                                       <div className="flex items-center gap-1.5 flex-wrap">
                                         <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] font-bold">
@@ -2267,7 +2468,9 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                                         )}
                                         {item.isReusedOffcut && (
                                           <span className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
-                                            ดึงเศษมาใช้
+                                            {item.overflowQuantity > 0
+                                              ? `♻️ ดึงเศษ ${item.offcutPiecesUsed} + ใหม่ ${item.overflowQuantity}`
+                                              : '♻️ ดึงเศษมาใช้'}
                                           </span>
                                         )}
                                         {item.isComboPrimary && (
@@ -2292,6 +2495,16 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                                           {item.usedFor || item.note}
                                         </span>
                                       )}
+                                      {item.isReusedOffcut && resolvedSourceItemId && resolvedSourceLabel && (
+                                        <button
+                                          type="button"
+                                          onClick={() => jumpToBbsRow(resolvedSourceItemId)}
+                                          className="mt-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-emerald-300 dark:border-emerald-700 bg-emerald-50/80 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-600 hover:text-white text-[10px] font-semibold transition-colors"
+                                          title={`คลิกเพื่อชี้ตำแหน่งแถวต้นทาง "${resolvedSourceLabel}"`}
+                                        >
+                                          ← จากเศษ: {resolvedSourceLabel}
+                                        </button>
+                                      )}
                                       {item.materialCategory === 'plate' && (
                                         <div className="text-[10px] text-purple-600 dark:text-purple-400 mt-1">
                                           🔩 J-Bolt: {item.jboltSize || 'DB16'} ({item.totalJBolts || (item.quantity * (item.jboltQtyPerPlate || 4))} ตัว) | น็อต {item.totalNuts || (item.quantity * 4)} ตัว | แหวน {item.totalWashers || (item.quantity * 4)} ตัว
@@ -2309,30 +2522,88 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                                       ) : item.materialCategory === 'pvc' && (item.pvcType === 'fitting' || item.pvcType === 'valve') ? (
                                         `ข้อต่อ ${item.fittingSize || '2"'}`
                                       ) : item.isReusedOffcut ? (
-                                        'จากเศษสต็อก'
+                                        item.overflowQuantity > 0 ? (
+                                          <div className="text-[11px] leading-snug">
+                                            <div className="text-emerald-600 dark:text-emerald-400 font-semibold">เศษสต็อก ({item.offcutPiecesUsed} ชิ้น)</div>
+                                            <div className="text-slate-500">+ เส้นมาตรฐาน {stdLen}m ({item.overflowQuantity} ชิ้น)</div>
+                                          </div>
+                                        ) : 'จากเศษสต็อก'
                                       ) : item.isComboSecondary ? (
                                         <span className="text-indigo-600 dark:text-indigo-400 font-semibold">ตัดผสมเส้น {stdLen}m</span>
                                       ) : (
                                         `เส้นมาตรฐาน ${stdLen}m`
                                       )}
                                     </td>
-                                    <td className="p-3 text-right font-semibold text-slate-900 dark:text-white">
+                                    <td className="p-3 text-right font-semibold text-slate-900 dark:text-white whitespace-nowrap">
                                       {item.materialCategory === 'plate' || (item.materialCategory === 'pvc' && (item.pvcType === 'fitting' || item.pvcType === 'valve')) ? '-' : `${cutLen} ม.`}
                                     </td>
-                                    <td className="p-3 text-right font-semibold text-slate-900 dark:text-white">
+                                    <td className="p-3 text-right font-semibold text-slate-900 dark:text-white whitespace-nowrap">
                                       {item.quantity} {item.materialCategory === 'plate' ? 'แผ่น' : 'ชิ้น'}
                                     </td>
-                                    <td className="p-3 text-right font-bold text-emerald-600 dark:text-emerald-400 text-sm">
+                                    <td className="p-3 text-right font-bold text-emerald-600 dark:text-emerald-400 text-sm whitespace-nowrap">
                                       {item.materialCategory === 'plate' || (item.materialCategory === 'pvc' && (item.pvcType === 'fitting' || item.pvcType === 'valve')) ? '-' : item.isComboSecondary ? (
                                         <span className="text-indigo-600 dark:text-indigo-400 text-xs font-bold">0 <span className="text-[10px] font-normal">เส้น (ร่วมเส้น)</span></span>
                                       ) : (
                                         <>{barsNeeded} <span className="text-[10px] font-normal text-slate-400">เส้น</span></>
                                       )}
                                     </td>
-                                    <td className="p-3 text-right font-bold text-amber-600 dark:text-amber-400 text-xs">
-                                      {item.materialCategory === 'plate' || (item.materialCategory === 'pvc' && (item.pvcType === 'fitting' || item.pvcType === 'valve')) ? '-' : (item.offcutDisplay || (offcutPerBar > 0 ? `${offcutPerBar} ม.` : '-'))}
+                                    <td className="p-3 text-right font-bold text-amber-600 dark:text-amber-400 text-xs align-middle">
+                                      {item.materialCategory === 'plate' || (item.materialCategory === 'pvc' && (item.pvcType === 'fitting' || item.pvcType === 'valve')) ? '-' : (
+                                        <div className="flex flex-col items-end gap-1">
+                                          {/* แถวบน: ตัวเลขเศษเหลือ + วงกลมสีเขียว/สีแดงข้างหลังไม่ทับตัวเลข (ข้อ 3 & ข้อ 4) */}
+                                          <div className="inline-flex items-center justify-end gap-2">
+                                            <span className="whitespace-nowrap">
+                                              {item.offcutDisplay || (offcutPerBar > 0 ? `${offcutPerBar} ม.` : '0 ม.')}
+                                            </span>
+                                            {isOffcutAvailable && bestAvailOffcut ? (
+                                              <button
+                                                type="button"
+                                                onClick={() => handleStartUseOffcut(bestAvailOffcut, item)}
+                                                className="w-4 h-4 rounded-full bg-emerald-500 hover:bg-emerald-400 ring-2 ring-emerald-200 dark:ring-emerald-900 shadow-sm hover:scale-125 transition-transform shrink-0 cursor-pointer"
+                                                title={`🟢 เศษยังเหลือพร้อมใช้ ${totalAvailOffcutQty} ท่อน — คลิกเพื่อดึงเศษจาก "${label}" ไปเพิ่มรายการถอดวัสดุทันที!`}
+                                                aria-label={`ดึงเศษจาก ${label} ไปใช้งาน`}
+                                              />
+                                            ) : isOffcutDepleted ? (
+                                              <span
+                                                className="w-4 h-4 rounded-full bg-rose-500 ring-2 ring-rose-200 dark:ring-rose-900 shadow-sm shrink-0 inline-block"
+                                                title={`🔴 เศษจาก "${label}" ถูกนำไปใช้หมดแล้ว`}
+                                              />
+                                            ) : null}
+                                          </div>
+
+                                          {/* แถวล่าง: กล่องสี่เหลี่ยมชื่อแถวที่ดึงเศษไปใช้ — กดแล้วเลื่อนไปแถวนั้นพร้อมไฟกระพริบ (ข้อ 5) */}
+                                          {consumerLinks.length > 0 && (
+                                            <div className="flex flex-col items-end gap-1 max-w-[180px]">
+                                              {consumerLinks.map((cLink) => (
+                                                <button
+                                                  key={cLink.itemId}
+                                                  type="button"
+                                                  onClick={() => jumpToBbsRow(cLink.itemId)}
+                                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-indigo-300 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-600 hover:text-white hover:border-indigo-600 text-[10px] font-bold shadow-sm transition-all max-w-full truncate cursor-pointer"
+                                                  title={`คลิกเพื่อแสดงไฟชี้ตำแหน่งแถว "${cLink.label}" (ใช้ไป ${cLink.usedQty} ท่อน)`}
+                                                >
+                                                  <span className="shrink-0">↪</span>
+                                                  <span className="truncate">{cLink.label}</span>
+                                                  {cLink.usedQty > 0 && (
+                                                    <span className="shrink-0 opacity-80">({cLink.usedQty})</span>
+                                                  )}
+                                                </button>
+                                              ))}
+                                            </div>
+                                          )}
+                                          {consumerLinks.length === 0 && manualUsedDest && (
+                                            <div
+                                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 text-[10px] font-semibold max-w-[170px] truncate"
+                                              title={`นำไปใช้ที่: ${manualUsedDest}`}
+                                            >
+                                              <span className="shrink-0">↪</span>
+                                              <span className="truncate">{manualUsedDest}</span>
+                                            </div>
+                                          )}
+                                        </div>
+                                      )}
                                     </td>
-                                    <td className="p-3 text-right font-bold">
+                                    <td className="p-3 text-right font-bold whitespace-nowrap">
                                       {item.materialCategory === 'plate' || (item.materialCategory === 'pvc' && (item.pvcType === 'fitting' || item.pvcType === 'valve')) ? (
                                         <span className="text-slate-400 font-normal">-</span>
                                       ) : (() => {
@@ -2343,12 +2614,27 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                                             : ((offcutPerBar > 0 && !item.isReusedOffcut)
                                                 ? (pieces > 1 ? Math.max(1, Math.floor(barsNeeded / pieces)) : barsNeeded)
                                                 : 0);
-                                        return offcutPieces > 0 ? (
-                                          <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-200 dark:border-amber-800/50">
+                                        if (offcutPieces <= 0) {
+                                          return <span className="text-slate-400 font-normal">-</span>;
+                                        }
+                                        if (isOffcutDepleted) {
+                                          return (
+                                            <span className="inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded text-[11px] font-bold bg-rose-50 text-rose-600 dark:bg-rose-950/60 dark:text-rose-300 border border-rose-200 dark:border-rose-800/60" title={`ใช้หมดแล้วจากเดิม ${offcutPieces} ท่อน`}>
+                                              ใช้หมด (0/{offcutPieces})
+                                            </span>
+                                          );
+                                        }
+                                        if (linkedOffcuts.length > 0 && totalAvailOffcutQty < offcutPieces) {
+                                          return (
+                                            <span className="inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60" title={`เหลือพร้อมใช้ ${totalAvailOffcutQty} จากทั้งหมด ${offcutPieces} ท่อน`}>
+                                              เหลือ {totalAvailOffcutQty}/{offcutPieces} ท่อน
+                                            </span>
+                                          );
+                                        }
+                                        return (
+                                          <span className="inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded text-[11px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-200 dark:border-amber-800/50">
                                             {offcutPieces} ท่อน
                                           </span>
-                                        ) : (
-                                          <span className="text-slate-400 font-normal">-</span>
                                         );
                                       })()}
                                     </td>
@@ -2717,8 +3003,18 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                                   <td className={`p-3 text-right font-bold text-sm ${isUsableLen ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-500 dark:text-rose-400'}`}>
                                     {offcut.length} ม.
                                   </td>
-                                  <td className="p-3 text-right font-semibold">
-                                    {offcut.quantity || 1} ท่อน
+                                  <td className="p-3 text-right font-semibold whitespace-nowrap">
+                                    {offcut.status === 'used' ? (
+                                      <span className="text-slate-500">
+                                        {Number(offcut.usedQuantity || offcut.originalQuantity || offcut.quantity || 0)} ท่อน (ใช้หมด)
+                                      </span>
+                                    ) : offcut.originalQuantity && Number(offcut.quantity ?? 0) < Number(offcut.originalQuantity) ? (
+                                      <span className="text-emerald-600 dark:text-emerald-400 font-bold">
+                                        {Number(offcut.quantity ?? 0)}/{offcut.originalQuantity} ท่อน
+                                      </span>
+                                    ) : (
+                                      <span>{Number(offcut.quantity ?? 0)} ท่อน</span>
+                                    )}
                                   </td>
                                   <td className="p-3 text-right font-semibold text-indigo-600 dark:text-indigo-400">
                                     {offcut.weightKg} กก.
@@ -4255,13 +4551,14 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
 
                     <div>
                       <label className="block text-xs font-semibold mb-1 text-slate-700 dark:text-slate-300">
-                        📏 ความยาวมาตรฐานที่นำมาตัด
+                        📏 {rebarForm.isReusedOffcut
+                          ? 'ความยาวมาตรฐานสำหรับส่วนเกินสต็อกเศษ'
+                          : 'ความยาวมาตรฐานที่นำมาตัด'}
                       </label>
                       <select
-                        disabled={rebarForm.isReusedOffcut}
                         value={rebarForm.standardLength}
                         onChange={(e) => setRebarForm({ ...rebarForm, standardLength: Number(e.target.value) })}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold disabled:opacity-50"
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-bold"
                       >
                         <option value={10}>10.00 เมตร (สเปกมาตรฐาน 10m)</option>
                         <option value={12}>12.00 เมตร (สเปกมาตรฐาน 12m)</option>
@@ -4277,10 +4574,14 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                         checked={rebarForm.isReusedOffcut}
                         onChange={(e) => {
                           const checked = e.target.checked;
+                          const firstOff = allAvailableOffcutsForType[0] || null;
                           setRebarForm({
                             ...rebarForm,
                             isReusedOffcut: checked,
-                            reusedOffcutId: checked && availableOffcutsForType[0] ? availableOffcutsForType[0].id : ''
+                            reusedOffcutId: checked && firstOff ? firstOff.id : '',
+                            cutLength: checked && firstOff && Number(rebarForm.cutLength) > Number(firstOff.length)
+                              ? Number(firstOff.length)
+                              : rebarForm.cutLength
                           });
                         }}
                         className="rounded text-amber-600 w-4 h-4"
@@ -4292,33 +4593,39 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
 
                     {rebarForm.isReusedOffcut && (
                       <div>
-                        {availableOffcutsForType.length === 0 ? (
+                        {allAvailableOffcutsForType.length === 0 ? (
                           <p className="text-[11px] text-rose-500 font-medium">
-                            ไม่มีเศษเหล็ก {rebarForm.rebarType} คงเหลือในสต็อกที่ยาวพอสำหรับตัด
+                            ไม่มีเศษเหล็ก {rebarForm.rebarType} คงเหลือในสต็อกที่พร้อมใช้งาน
                           </p>
                         ) : (
-                          <div className="space-y-1">
+                          <div className="space-y-1.5">
                             <label className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300">
-                              เลือกเศษเหล็ก {rebarForm.rebarType} ในสต็อก ({availableOffcutsForType.length} รายการที่ใช้ได้):
+                              เลือกเศษเหล็ก {rebarForm.rebarType} ในสต็อก ({allAvailableOffcutsForType.length} รายการคงเหลือ):
                             </label>
                             <select
                               value={rebarForm.reusedOffcutId}
                               onChange={(e) => {
-                                const off = availableOffcutsForType.find(o => o.id === e.target.value);
+                                const off = allAvailableOffcutsForType.find(o => o.id === e.target.value);
                                 setRebarForm({
                                   ...rebarForm,
                                   reusedOffcutId: e.target.value,
-                                  cutLength: off ? Math.min(rebarForm.cutLength, off.length) : rebarForm.cutLength
+                                  cutLength: off ? Math.min(Number(rebarForm.cutLength) || Number(off.length), Number(off.length)) : rebarForm.cutLength
                                 });
                               }}
                               className="w-full px-3 py-2 rounded-xl border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 font-semibold text-amber-800 dark:text-amber-200 text-xs"
                             >
-                              {availableOffcutsForType.map(o => (
+                              {allAvailableOffcutsForType.map(o => (
                                 <option key={o.id} value={o.id}>
-                                  เศษ {o.rebarType || o.barType} ยาว {o.length} ม. ({o.quantity || 1} ท่อน) จาก {o.sourceLabel}
+                                  เศษ {o.rebarType || o.barType} ยาว {o.length} ม. ({Number(o.quantity ?? 0)} ท่อน) จาก {o.sourceLabel}
                                 </option>
                               ))}
                             </select>
+                            {selectedOffcut && (
+                              <div className="text-[10px] text-amber-800 dark:text-amber-300 flex items-center justify-between gap-2 flex-wrap">
+                                <span>สต็อกเศษนี้เหลือ: <b>{Number(selectedOffcut.quantity ?? 0)} ท่อน × {selectedOffcut.length} ม.</b></span>
+                                <span>ถ้ากรอกจำนวนตัดมากกว่าสต็อก ระบบจะคิดเปิดเส้นมาตรฐาน {rebarForm.standardLength} ม. ให้ส่วนที่ขาดอัตโนมัติ</span>
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>
@@ -5078,10 +5385,10 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                     <div className="p-3 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-700 flex items-center justify-between gap-2 flex-wrap">
                       <div className="text-xs text-emerald-900 dark:text-emerald-200">
                         <div className="font-bold">
-                          ♻️ กำลังดึงเศษ {selectedOffcut.rebarType || selectedOffcut.barType} ยาว {selectedOffcut.length} ม. ({selectedOffcut.quantity || 1} ท่อน) จากคลังมาตัดใช้
+                          ♻️ กำลังดึงเศษ {selectedOffcut.rebarType || selectedOffcut.barType} ยาว {selectedOffcut.length} ม. ({Number(selectedOffcut.quantity ?? 0)} ท่อน) จากคลังมาตัดใช้
                         </div>
                         <div className="text-[11px] text-emerald-700 dark:text-emerald-300">
-                          แหล่งที่มา: {selectedOffcut.sourceLabel} (ไม่เปิดเส้นมาตรฐานใหม่)
+                          แหล่งที่มา: {selectedOffcut.sourceLabel}
                         </div>
                       </div>
                       <button
@@ -5094,9 +5401,32 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                     </div>
                   )}
 
+                  {/* กล่องสรุปการคำนวณแบบผสมอัตโนมัติ (กรณีจำนวนท่อนที่ต้องการ > เศษในสต็อก เช่น 32 - 16 = 16 ท่อนต้องเปิดเส้นใหม่) */}
+                  {rebarForm.isReusedOffcut && selectedOffcut && currentCalc.overflowQuantity > 0 && (
+                    <div className="p-3 rounded-2xl bg-indigo-50/90 dark:bg-indigo-950/40 border border-indigo-300 dark:border-indigo-700 space-y-1.5 text-[11px] text-indigo-950 dark:text-indigo-100">
+                      <div className="font-extrabold text-xs text-indigo-800 dark:text-indigo-200 flex items-center justify-between gap-2 flex-wrap">
+                        <span>⚡ คำนวณแบบผสมอัตโนมัติ (ใช้เศษคลังหมด + เปิดเส้นมาตรฐานเพิ่มเฉพาะส่วนที่ขาด)</span>
+                        <span className="px-2 py-0.5 rounded-lg bg-indigo-600 text-white text-[10px]">
+                          ขาดอีก {currentCalc.overflowQuantity} ท่อน
+                        </span>
+                      </div>
+                      <div className="bg-white/85 dark:bg-slate-900/60 p-2.5 rounded-xl border border-indigo-200 dark:border-indigo-800 space-y-1">
+                        <div>
+                          • <b className="text-emerald-700 dark:text-emerald-400">ส่วนที่ 1 (ดึงจากเศษสต็อก):</b> ใช้เศษ <b>{selectedOffcut.length} ม.</b> หมดทั้ง <b>{currentCalc.offcutBarsConsumed} ท่อน</b> → ได้ชิ้นงาน <b>{currentCalc.offcutPiecesUsed} ท่อน</b> (เส้นใหม่ 0 เส้น)
+                        </div>
+                        <div>
+                          • <b className="text-indigo-700 dark:text-indigo-300">ส่วนที่ 2 (ตัดเส้นมาตรฐานใหม่ {rebarForm.standardLength} ม.):</b> ส่วนที่ยังไม่พอ <b>{rebarForm.quantity} - {currentCalc.offcutPiecesUsed} = {currentCalc.overflowQuantity} ท่อน</b> (ตัดได้ {currentCalc.piecesPerBar} ท่อน/เส้น) → ต้องเปิดเส้นใหม่ <b className="text-emerald-600 dark:text-emerald-400">{currentCalc.standardBarsNeeded} เส้น</b>
+                        </div>
+                        <div>
+                          • <b>เศษเหลือจากเส้นใหม่ที่เปิดเพิ่ม:</b> <b className="text-amber-600 dark:text-amber-400">{currentCalc.offcutDisplay}</b> (จะถูกบันทึกเข้าคลังเศษให้อัตโนมัติ)
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
                   {/* ระบบแจ้งเตือนอัตโนมัติ: พบเศษในคลังความยาวพอดีสำหรับตัดใช้แทนเปิดเส้นใหม่ */}
                   {!rebarForm.isReusedOffcut && availableOffcutsForType.length > 0 && Number(rebarForm.cutLength) > 0 && (() => {
-                    const totalMatchPieces = availableOffcutsForType.reduce((s, o) => s + (Math.max(1, Number(o.quantity) || 1)), 0);
+                    const totalMatchPieces = availableOffcutsForType.reduce((s, o) => s + Number(o.quantity ?? 0), 0);
                     const topMatches = availableOffcutsForType.slice(0, 3);
                     const cLen = Number(rebarForm.cutLength) || 0;
                     const reqQty = Math.max(1, parseInt(rebarForm.quantity) || 1);
@@ -5113,10 +5443,10 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                         <div className="space-y-1.5">
                           {topMatches.map((off) => {
                             const offLen = Number(off.length) || 0;
-                            const offQty = Math.max(1, Number(off.quantity) || 1);
+                            const offQty = Number(off.quantity ?? 0);
                             const remAfter = Number(Math.max(0, offLen - cLen).toFixed(2));
                             const isExactFit = remAfter < 0.05;
-                            const canTakeQty = Math.min(reqQty, offQty);
+                            const overflowCount = Math.max(0, reqQty - offQty);
                             return (
                               <div
                                 key={off.id}
@@ -5141,7 +5471,7 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                                     )}
                                   </div>
                                   <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                                    จาก: {off.sourceLabel || 'คลังเศษ'}{reqQty > offQty ? ` • เบิกได้สูงสุด ${offQty} จาก ${reqQty} ท่อน` : ''}
+                                    จาก: {off.sourceLabel || 'คลังเศษ'}{overflowCount > 0 ? ` • ใช้เศษ ${offQty} ท่อน + เปิดเส้นใหม่อีก ${overflowCount} ท่อนอัตโนมัติ` : ''}
                                   </div>
                                 </div>
                                 <button
@@ -5152,10 +5482,11 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                                       isReusedOffcut: true,
                                       reusedOffcutId: off.id,
                                       useCustomPiecesPerBar: false,
-                                      enableComboCut: false,
-                                      quantity: canTakeQty
+                                      enableComboCut: false
                                     });
-                                    showFeedback('success', `เลือกใช้เศษ ${off.rebarType || off.barType} ยาว ${offLen} ม. จำนวน ${canTakeQty} ท่อน แทนเปิดเส้นใหม่แล้ว`);
+                                    showFeedback('success', overflowCount > 0
+                                      ? `เลือกใช้เศษ ${off.rebarType || off.barType} ครบ ${offQty} ท่อน + คำนวณเปิดเส้นใหม่สำหรับอีก ${overflowCount} ท่อนให้อัตโนมัติแล้ว`
+                                      : `เลือกใช้เศษ ${off.rebarType || off.barType} ยาว ${offLen} ม. แทนเปิดเส้นใหม่แล้ว`);
                                   }}
                                   className="shrink-0 px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold shadow-sm"
                                 >
@@ -5652,6 +5983,24 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                     <div className="col-span-2 pt-1 border-t border-emerald-200 dark:border-emerald-800 flex items-center justify-between gap-2 flex-wrap">
                       <span>น้ำหนักรวม 2 รายการ: <b className="text-indigo-600 dark:text-indigo-400">{comboPreview.combinedWeightKg} กก.</b> ({(comboPreview.combinedWeightKg / 1000).toFixed(3)} ตัน)</span>
                       <span className="text-emerald-700 dark:text-emerald-300 font-extrabold">ประหยัดเหล็กใหม่ {comboPreview.savedStandardBars} เส้น!</span>
+                    </div>
+                  </div>
+                ) : rebarForm.isReusedOffcut && currentCalc.overflowQuantity > 0 ? (
+                  <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-700 dark:text-slate-300">
+                    <div>
+                      ใช้จากเศษสต็อก: <b className="text-emerald-600 dark:text-emerald-400">{currentCalc.offcutPiecesUsed} ท่อน</b>
+                    </div>
+                    <div>
+                      ส่วนเกินต้องตัดใหม่: <b className="text-indigo-600 dark:text-indigo-400">{currentCalc.overflowQuantity} ท่อน ({currentCalc.piecesPerBar} ท่อน/เส้น)</b>
+                    </div>
+                    <div>
+                      ต้องเปิดเส้นมาตรฐาน ({rebarForm.standardLength}ม.): <b className="text-emerald-600 dark:text-emerald-400 font-bold">{currentCalc.standardBarsNeeded} เส้น</b>
+                    </div>
+                    <div>
+                      เศษเหลือจากเส้นใหม่: <b className="text-amber-600 font-bold">{currentCalc.offcutDisplay}</b>
+                    </div>
+                    <div className="col-span-2 pt-1 border-t border-emerald-200 dark:border-emerald-800">
+                      น้ำหนักวัสดุตัดใช้รวมทั้งหมด ({rebarForm.quantity} ท่อน): <b className="text-indigo-600 dark:text-indigo-400">{currentCalc.totalWeightKg} กก.</b> ({(currentCalc.totalWeightKg / 1000).toFixed(3)} ตัน)
                     </div>
                   </div>
                 ) : (
