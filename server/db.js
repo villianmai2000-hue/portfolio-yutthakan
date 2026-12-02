@@ -437,7 +437,12 @@ export function calculateRebarMetrics(data) {
   const rebarType = (data.rebarType || data.barType || 'DB20').trim();
   const label = data.label || data.member || 'ชิ้นส่วนโครงสร้าง';
   const group = data.group || data.category || 'งานโครงสร้างทั่วไป';
-  const isReused = Boolean(data.isReusedOffcut || data.reusedOffcutId);
+  const isReused = Boolean(
+    data.isReusedOffcut ||
+    data.reusedOffcutId ||
+    (Array.isArray(data.reusedOffcutIds) && data.reusedOffcutIds.length > 0) ||
+    (Array.isArray(data.selectedOffcutsList) && data.selectedOffcutsList.length > 0)
+  );
 
   // 1. กรณีหมวดงาน: ปูนคอนกรีต (Concrete Takeoff)
   if (materialCategory === 'concrete') {
@@ -597,6 +602,7 @@ export function calculateRebarMetrics(data) {
 
   const offcutPiecesList = [];
   const newBarOffcutPiecesList = [];
+  const offcutAllocations = [];
   let offcutQuantity = 0;
   let offcutDisplay = '0 ม.';
   let offcutPiecesUsed = 0;
@@ -605,41 +611,88 @@ export function calculateRebarMetrics(data) {
   let totalOrderMaterialLength = 0;
 
   if (isReused) {
-    const initialOffcutLen = Number(data.offcutInitialLength) || cutLength;
-    const piecesPerOffcutBar = Math.max(1, Math.floor((initialOffcutLen / cutLength) + 1e-9));
-    const hasExplicitAvail = data.offcutAvailableQty !== undefined && data.offcutAvailableQty !== null && data.offcutAvailableQty !== '';
-    const availOffcutBars = hasExplicitAvail ? Math.max(0, parseInt(data.offcutAvailableQty) || 0) : quantity;
-    const maxPiecesFromOffcut = availOffcutBars * piecesPerOffcutBar;
-
-    offcutPiecesUsed = Math.min(quantity, maxPiecesFromOffcut);
-    offcutBarsConsumed = offcutPiecesUsed > 0 ? Math.ceil(offcutPiecesUsed / piecesPerOffcutBar) : 0;
-    overflowQuantity = Math.max(0, quantity - offcutPiecesUsed);
-
-    // 1) คำนวณเศษที่เหลือจากการตัดเศษในสต็อก (เฉพาะส่วนที่ใช้จากเศษ)
+    // รองรับการเลือกดึงเศษหลายรายการพร้อมกัน (Multi-Offcut Stacking) และยังเข้ากันได้ 100% กับแบบ 1 รายการเดิม
     const mergedOffcutMap = new Map();
     const addOffcutToMap = (len, cnt, targetList = null) => {
-      if (len >= 0.1 && cnt > 0) {
-        const key = Number(len.toFixed(2));
-        mergedOffcutMap.set(key, (mergedOffcutMap.get(key) || 0) + cnt);
-        if (targetList) targetList.push({ length: key, quantity: cnt });
+      const rounded = Number(Math.max(0, len).toFixed(2));
+      if (rounded >= 0.1 && cnt > 0) {
+        mergedOffcutMap.set(rounded, (mergedOffcutMap.get(rounded) || 0) + cnt);
+        if (targetList) targetList.push({ length: rounded, quantity: cnt });
       }
     };
 
-    if (offcutPiecesUsed > 0) {
-      if (offcutPiecesUsed % piecesPerOffcutBar === 0) {
-        const rOff = Number(Math.max(0, initialOffcutLen - (piecesPerOffcutBar * cutLength)).toFixed(2));
-        addOffcutToMap(rOff, offcutBarsConsumed);
-      } else {
-        const fullOffBars = offcutBarsConsumed - 1;
-        const rOffFull = Number(Math.max(0, initialOffcutLen - (piecesPerOffcutBar * cutLength)).toFixed(2));
-        addOffcutToMap(rOffFull, fullOffBars);
-        const lastOffPcs = offcutPiecesUsed - (fullOffBars * piecesPerOffcutBar);
-        const rOffLast = Number(Math.max(0, initialOffcutLen - (lastOffPcs * cutLength)).toFixed(2));
-        addOffcutToMap(rOffLast, 1);
+    const rawSources = (Array.isArray(data.selectedOffcutsList) && data.selectedOffcutsList.length > 0)
+      ? data.selectedOffcutsList
+      : [{
+          id: data.reusedOffcutId || 'offcut-single',
+          length: Number(data.offcutInitialLength) || cutLength,
+          availableQty: (data.offcutAvailableQty !== undefined && data.offcutAvailableQty !== null && data.offcutAvailableQty !== '')
+            ? Math.max(0, parseInt(data.offcutAvailableQty) || 0)
+            : quantity,
+          sourceLabel: data.reusedSourceLabel || '',
+          sourceItemId: data.reusedSourceItemId || null
+        }];
+
+    let remainingNeeded = quantity;
+    let usedOffcutMaterialLength = 0;
+    let firstOffcutPiecesPerBar = 1;
+
+    for (const src of rawSources) {
+      const offLen = Number(src.length) || 0;
+      const availBars = Math.max(0, parseInt(src.availableQty ?? src.quantity ?? 0) || 0);
+      if (offLen + 1e-9 < cutLength || availBars <= 0) continue;
+
+      const pcsPerOffBar = Math.max(1, Math.floor((offLen / cutLength) + 1e-9));
+      if (offcutAllocations.length === 0) firstOffcutPiecesPerBar = pcsPerOffBar;
+
+      const maxPcs = availBars * pcsPerOffBar;
+      const piecesFromThis = remainingNeeded > 0 ? Math.min(remainingNeeded, maxPcs) : 0;
+      const barsConsumedFromThis = piecesFromThis > 0 ? Math.ceil(piecesFromThis / pcsPerOffBar) : 0;
+      const leftoverPieces = [];
+
+      if (piecesFromThis > 0) {
+        if (piecesFromThis % pcsPerOffBar === 0) {
+          const rOff = Number(Math.max(0, offLen - (pcsPerOffBar * cutLength)).toFixed(2));
+          if (rOff >= 0.1) {
+            leftoverPieces.push({ length: rOff, quantity: barsConsumedFromThis });
+            addOffcutToMap(rOff, barsConsumedFromThis);
+          }
+        } else {
+          const fullOffBars = barsConsumedFromThis - 1;
+          const rOffFull = Number(Math.max(0, offLen - (pcsPerOffBar * cutLength)).toFixed(2));
+          if (rOffFull >= 0.1 && fullOffBars > 0) {
+            leftoverPieces.push({ length: rOffFull, quantity: fullOffBars });
+            addOffcutToMap(rOffFull, fullOffBars);
+          }
+          const lastOffPcs = piecesFromThis - (fullOffBars * pcsPerOffBar);
+          const rOffLast = Number(Math.max(0, offLen - (lastOffPcs * cutLength)).toFixed(2));
+          if (rOffLast >= 0.1) {
+            leftoverPieces.push({ length: rOffLast, quantity: 1 });
+            addOffcutToMap(rOffLast, 1);
+          }
+        }
+        remainingNeeded -= piecesFromThis;
+        offcutPiecesUsed += piecesFromThis;
+        offcutBarsConsumed += barsConsumedFromThis;
+        usedOffcutMaterialLength = Number((usedOffcutMaterialLength + (offLen * barsConsumedFromThis)).toFixed(2));
       }
+
+      offcutAllocations.push({
+        offcutId: src.id,
+        sourceItemId: src.sourceItemId || src.rebarItemId || null,
+        sourceLabel: src.sourceLabel || 'คลังเศษ',
+        offcutLength: offLen,
+        availableQty: availBars,
+        piecesPerOffcutBar: pcsPerOffBar,
+        barsConsumed: barsConsumedFromThis,
+        piecesProduced: piecesFromThis,
+        leftoverPieces
+      });
     }
 
-    // 2) หากจำนวนที่ต้องการตัดเกินสต็อกเศษ (overflowQuantity > 0) -> คำนวณเปิดเส้นมาตรฐานใหม่เพิ่มตามสเปกที่เลือก!
+    overflowQuantity = Math.max(0, remainingNeeded);
+
+    // 2) หากจำนวนที่ต้องการตัดยังเกินสต็อกเศษทั้งหมดที่เลือก (overflowQuantity > 0) -> คำนวณเปิดเส้นมาตรฐานใหม่เพิ่ม!
     if (overflowQuantity > 0) {
       const P_new = piecesPerStandardBar;
       barsNeeded = Math.ceil(overflowQuantity / P_new);
@@ -656,7 +709,7 @@ export function calculateRebarMetrics(data) {
       }
     } else {
       barsNeeded = 0;
-      piecesPerStandardBar = piecesPerOffcutBar;
+      piecesPerStandardBar = firstOffcutPiecesPerBar;
     }
 
     for (const [length, cnt] of mergedOffcutMap.entries()) {
@@ -672,7 +725,6 @@ export function calculateRebarMetrics(data) {
       offcutDisplay = offcutPiecesList.map(o => `${o.length} ม. (${o.quantity} ท่อน)`).join(' + ');
     }
 
-    const usedOffcutMaterialLength = Number((initialOffcutLen * offcutBarsConsumed).toFixed(2));
     totalOrderMaterialLength = Number((barsNeeded * standardLength).toFixed(2));
     totalMaterialLength = Number((usedOffcutMaterialLength + totalOrderMaterialLength).toFixed(2));
     totalOffcutLength = Number(offcutPiecesList.reduce((acc, o) => acc + (o.length * o.quantity), 0).toFixed(2));
@@ -745,6 +797,10 @@ export function calculateRebarMetrics(data) {
     offcutPiecesUsed,
     offcutBarsConsumed,
     overflowQuantity,
+    offcutAllocations,
+    reusedOffcutIds: Array.isArray(data.reusedOffcutIds) && data.reusedOffcutIds.length > 0
+      ? data.reusedOffcutIds
+      : (data.reusedOffcutId ? [data.reusedOffcutId] : []),
     newBarOffcutPiecesList,
     offcutPerBar,
     offcutQuantity,
@@ -1457,22 +1513,22 @@ export const DataService = {
     return offcuts.find(o => o.id === id) || null;
   },
 
-  async handleDeductAndRecycleOffcut(calculated) {
-    const offcut = await this.getRebarOffcutById(calculated.reusedOffcutId);
+  async deductSingleOffcut(offcutId, calculated, barsToConsume, piecesProduced) {
+    const offcut = await this.getRebarOffcutById(offcutId);
     if (!offcut) return false;
 
     const cutLen = Number(calculated.cutLength) || 0;
     const offcutLen = Number(offcut.length) || 0;
     const piecesPerOffcutBar = cutLen > 0 ? Math.max(1, Math.floor((offcutLen / cutLen) + 1e-9)) : 1;
     const currentAvailBars = Math.max(0, parseInt(offcut.quantity) || 0);
-    const desiredPieces = Math.max(1, parseInt(calculated.offcutPiecesUsed || calculated.quantity) || 1);
+    const desiredPieces = Math.max(0, parseInt(piecesProduced) || 0);
     const actualPiecesFromOffcut = Math.min(desiredPieces, currentAvailBars * piecesPerOffcutBar);
     const consumedBars = Math.min(
       currentAvailBars,
-      calculated.offcutBarsConsumed !== undefined && Number(calculated.offcutBarsConsumed) > 0
-        ? parseInt(calculated.offcutBarsConsumed)
-        : Math.ceil(actualPiecesFromOffcut / piecesPerOffcutBar)
+      barsToConsume > 0 ? parseInt(barsToConsume) : Math.ceil(actualPiecesFromOffcut / piecesPerOffcutBar)
     );
+    if (consumedBars <= 0) return false;
+
     const remainingBars = Math.max(0, currentAvailBars - consumedBars);
     const unitW = Number(offcut.unitWeight) || getUnitWeight(offcut.rebarType, 2.47);
     const originalQuantity = Math.max(
@@ -1494,7 +1550,6 @@ export const DataService = {
     const nextUsedQuantity = nextUsages.reduce((s, u) => s + (Number(u.usedQty) || 0), 0);
 
     if (remainingBars > 0) {
-      // ยังมีเศษเดิมความยาวเดิมเหลืออยู่ -> ลดจำนวนลง แต่ยังคงสถานะ available
       await this.updateRebarOffcut(offcut.id, {
         originalQuantity,
         quantity: remainingBars,
@@ -1505,7 +1560,6 @@ export const DataService = {
         usedFor: nextUsages.map(u => `${u.itemLabel} (${u.usedQty} ท่อน)`).join(', ')
       });
     } else {
-      // ใช้หมดท่อนเดิม -> ตัดยอดเป็น used
       await this.updateRebarOffcut(offcut.id, {
         originalQuantity,
         quantity: 0,
@@ -1518,7 +1572,7 @@ export const DataService = {
       });
     }
 
-    // คำนวณเศษที่เหลือจากการตัดเศษท่อนเดิม (ถ้าความยาวเศษเดิม > ความยาวที่ตัดใช้ต่อท่อน)
+    // บันทึกเศษที่เหลือจากการตัดเศษท่อนเดิม (เฉพาะ >= 0.10 ม.) กลับเข้าคลัง
     if (actualPiecesFromOffcut > 0) {
       if (actualPiecesFromOffcut % piecesPerOffcutBar === 0) {
         const remLength = Number(Math.max(0, offcutLen - (piecesPerOffcutBar * cutLen)).toFixed(2));
@@ -1575,17 +1629,58 @@ export const DataService = {
     return true;
   },
 
+  async handleDeductAndRecycleOffcut(calculated) {
+    // รองรับ Multi-Offcut Stacking (ตัดยอดเศษหลายรายการพร้อมกันตามลำดับที่เลือก)
+    if (Array.isArray(calculated.offcutAllocations) && calculated.offcutAllocations.length > 0) {
+      let anyDeducted = false;
+      for (const alloc of calculated.offcutAllocations) {
+        if (alloc.offcutId && alloc.barsConsumed > 0) {
+          const ok = await this.deductSingleOffcut(alloc.offcutId, calculated, alloc.barsConsumed, alloc.piecesProduced);
+          if (ok) anyDeducted = true;
+        }
+      }
+      return anyDeducted;
+    }
+    if (!calculated.reusedOffcutId) return false;
+    return await this.deductSingleOffcut(
+      calculated.reusedOffcutId,
+      calculated,
+      calculated.offcutBarsConsumed || calculated.quantity,
+      calculated.offcutPiecesUsed || calculated.quantity
+    );
+  },
+
   async createRebarItem(data) {
     let enrichedData = { ...data };
-    if (enrichedData.reusedOffcutId) {
-      const existingOffcut = await this.getRebarOffcutById(enrichedData.reusedOffcutId);
-      if (existingOffcut) {
-        if (!enrichedData.offcutInitialLength && existingOffcut.length) {
-          enrichedData.offcutInitialLength = Number(existingOffcut.length);
+    const requestedIds = Array.from(new Set([
+      ...(Array.isArray(enrichedData.reusedOffcutIds) ? enrichedData.reusedOffcutIds : []),
+      ...(enrichedData.reusedOffcutId ? [enrichedData.reusedOffcutId] : [])
+    ].filter(Boolean)));
+
+    if (requestedIds.length > 0) {
+      const selectedOffcutsList = [];
+      for (const offId of requestedIds) {
+        const off = await this.getRebarOffcutById(offId);
+        if (off && Number(off.quantity ?? 0) > 0) {
+          selectedOffcutsList.push({
+            id: off.id,
+            length: Number(off.length),
+            availableQty: Math.max(0, parseInt(off.quantity) || 0),
+            sourceLabel: off.sourceLabel || '',
+            sourceItemId: off.sourceItemId || off.rebarItemId || null,
+            rebarItemId: off.rebarItemId || null
+          });
         }
-        enrichedData.offcutAvailableQty = Math.max(0, parseInt(existingOffcut.quantity) || 0);
-        enrichedData.reusedSourceLabel = existingOffcut.sourceLabel || '';
-        enrichedData.reusedSourceItemId = existingOffcut.sourceItemId || existingOffcut.rebarItemId || null;
+      }
+      if (selectedOffcutsList.length > 0) {
+        enrichedData.isReusedOffcut = true;
+        enrichedData.reusedOffcutIds = selectedOffcutsList.map(o => o.id);
+        enrichedData.reusedOffcutId = selectedOffcutsList[0].id;
+        enrichedData.selectedOffcutsList = selectedOffcutsList;
+        enrichedData.offcutInitialLength = selectedOffcutsList[0].length;
+        enrichedData.offcutAvailableQty = selectedOffcutsList[0].availableQty;
+        enrichedData.reusedSourceLabel = selectedOffcutsList.map(o => o.sourceLabel).filter(Boolean).join(', ');
+        enrichedData.reusedSourceItemId = selectedOffcutsList[0].sourceItemId;
       }
     }
     const calculated = calculateRebarMetrics({
@@ -1667,8 +1762,8 @@ export const DataService = {
       }
     }
 
-    // หากเป็นการดึงเศษที่มีอยู่มาใช้ -> ดำเนินการตัดยอดและเพิ่มเศษที่เหลือท่อนใหม่เข้าสต็อก
-    if (itemToSave.reusedOffcutId) {
+    // หากเป็นการดึงเศษที่มีอยู่มาใช้ (1 รายการ หรือหลายรายการ) -> ดำเนินการตัดยอดและเพิ่มเศษที่เหลือท่อนใหม่เข้าสต็อก
+    if (itemToSave.reusedOffcutId || (Array.isArray(itemToSave.offcutAllocations) && itemToSave.offcutAllocations.length > 0)) {
       await this.handleDeductAndRecycleOffcut(itemToSave);
     }
 
@@ -1762,31 +1857,35 @@ export const DataService = {
   },
 
   async restoreConsumedOffcutForItem(existing) {
-    if (!existing?.reusedOffcutId) return;
-    const offcut = await this.getRebarOffcutById(existing.reusedOffcutId);
-    if (!offcut) return;
-    const prevUsages = Array.isArray(offcut.usages) ? offcut.usages : [];
-    const matchedUsage = prevUsages.find(u => u.itemId === existing.id);
-    const returnQty = Number(matchedUsage?.usedQty)
-      || Number(existing.offcutBarsConsumed)
-      || Number(existing.offcutPiecesUsed)
-      || Number(existing.quantity)
-      || 0;
-    const nextUsages = prevUsages.filter(u => u.itemId !== existing.id);
-    const maxOrig = Number(offcut.originalQuantity) || ((Number(offcut.quantity) || 0) + (Number(offcut.usedQuantity) || 0) + returnQty);
-    const nextQty = Math.min(maxOrig, (Number(offcut.quantity) || 0) + returnQty);
-    const nextUsedQty = nextUsages.reduce((s, u) => s + (Number(u.usedQty) || 0), 0);
-    const unitW = Number(offcut.unitWeight) || getUnitWeight(offcut.rebarType, 2.47);
-    await this.updateRebarOffcut(offcut.id, {
-      originalQuantity: maxOrig,
-      quantity: nextQty,
-      usedQuantity: nextUsedQty,
-      usages: nextUsages,
-      weightKg: Number(((Number(offcut.length) || 0) * nextQty * unitW).toFixed(2)),
-      status: nextQty > 0 ? 'available' : 'used',
-      usedFor: nextUsages.map(u => `${u.itemLabel} (${u.usedQty} ท่อน)`).join(', '),
-      usedAt: nextQty > 0 ? null : offcut.usedAt
-    });
+    const entries = (Array.isArray(existing?.offcutAllocations) && existing.offcutAllocations.length > 0)
+      ? existing.offcutAllocations.map(a => ({ offcutId: a.offcutId, barsConsumed: Number(a.barsConsumed) || 0 }))
+      : (existing?.reusedOffcutId
+          ? [{ offcutId: existing.reusedOffcutId, barsConsumed: Number(existing.offcutBarsConsumed) || Number(existing.offcutPiecesUsed) || Number(existing.quantity) || 0 }]
+          : []);
+
+    for (const entry of entries) {
+      if (!entry.offcutId) continue;
+      const offcut = await this.getRebarOffcutById(entry.offcutId);
+      if (!offcut) continue;
+      const prevUsages = Array.isArray(offcut.usages) ? offcut.usages : [];
+      const matchedUsage = prevUsages.find(u => u.itemId === existing.id);
+      const returnQty = Number(matchedUsage?.usedQty) || entry.barsConsumed || 0;
+      const nextUsages = prevUsages.filter(u => u.itemId !== existing.id);
+      const maxOrig = Number(offcut.originalQuantity) || ((Number(offcut.quantity) || 0) + (Number(offcut.usedQuantity) || 0) + returnQty);
+      const nextQty = Math.min(maxOrig, (Number(offcut.quantity) || 0) + returnQty);
+      const nextUsedQty = nextUsages.reduce((s, u) => s + (Number(u.usedQty) || 0), 0);
+      const unitW = Number(offcut.unitWeight) || getUnitWeight(offcut.rebarType, 2.47);
+      await this.updateRebarOffcut(offcut.id, {
+        originalQuantity: maxOrig,
+        quantity: nextQty,
+        usedQuantity: nextUsedQty,
+        usages: nextUsages,
+        weightKg: Number(((Number(offcut.length) || 0) * nextQty * unitW).toFixed(2)),
+        status: nextQty > 0 ? 'available' : 'used',
+        usedFor: nextUsages.map(u => `${u.itemLabel} (${u.usedQty} ท่อน)`).join(', '),
+        usedAt: nextQty > 0 ? null : offcut.usedAt
+      });
+    }
   },
 
   async deleteRebarItem(id) {
@@ -1794,8 +1893,8 @@ export const DataService = {
     if (database) {
       const existing = await database.collection('rebar_items').findOne({ id });
       await database.collection('rebar_items').deleteOne({ id });
-      // หากรายการที่ลบเคยดึงเศษจากคลังมาใช้ -> คืนจำนวนท่อนเศษกลับเข้าคลังต้นทางอัตโนมัติ!
-      if (existing?.reusedOffcutId) {
+      // หากรายการที่ลบเคยดึงเศษจากคลังมาใช้ (1 รายการ หรือหลายรายการ) -> คืนจำนวนท่อนเศษกลับเข้าคลังต้นทางอัตโนมัติ!
+      if (existing?.reusedOffcutId || (Array.isArray(existing?.offcutAllocations) && existing.offcutAllocations.length > 0)) {
         await this.restoreConsumedOffcutForItem(existing);
       }
       // หากเป็นรายการตัดผสมหลัก ให้ลบรายการตัดผสมรองที่พ่วงกันออกด้วย
@@ -1822,7 +1921,7 @@ export const DataService = {
     const idsToDelete = new Set([id]);
     if (existing?.comboPartnerId) idsToDelete.add(existing.comboPartnerId);
     writeLocalJson('rebar_items', items.filter(i => !idsToDelete.has(i.id)));
-    if (existing?.reusedOffcutId) {
+    if (existing?.reusedOffcutId || (Array.isArray(existing?.offcutAllocations) && existing.offcutAllocations.length > 0)) {
       await this.restoreConsumedOffcutForItem(existing);
     }
     // ลบเศษที่เชื่อมโยงในไฟล์ JSON
@@ -1868,10 +1967,17 @@ export const DataService = {
         : readLocalJson('rebar_items', DEFAULT_REBAR_ITEMS);
       const itemById = new Map(items.map(it => [it.id, it]));
       const consumersByOffcutId = new Map();
+      const addConsumerUsage = (offId, bars) => {
+        if (!offId) return;
+        consumersByOffcutId.set(offId, (consumersByOffcutId.get(offId) || 0) + bars);
+      };
       for (const it of items) {
-        if (it.reusedOffcutId) {
-          if (!consumersByOffcutId.has(it.reusedOffcutId)) consumersByOffcutId.set(it.reusedOffcutId, []);
-          consumersByOffcutId.get(it.reusedOffcutId).push(it);
+        if (Array.isArray(it.offcutAllocations) && it.offcutAllocations.length > 0) {
+          for (const a of it.offcutAllocations) {
+            addConsumerUsage(a.offcutId, Number(a.barsConsumed) || 0);
+          }
+        } else if (it.reusedOffcutId) {
+          addConsumerUsage(it.reusedOffcutId, Number(it.offcutBarsConsumed) || Number(it.offcutPiecesUsed) || Number(it.quantity) || 0);
         }
       }
 
@@ -1890,10 +1996,7 @@ export const DataService = {
         }
         if (expectedQty <= 0) continue;
 
-        const liveConsumers = consumersByOffcutId.get(off.id) || [];
-        const liveConsumedBars = liveConsumers.reduce((s, c) =>
-          s + (Number(c.offcutBarsConsumed) || Number(c.offcutPiecesUsed) || Number(c.quantity) || 0), 0
-        );
+        const liveConsumedBars = consumersByOffcutId.get(off.id) || 0;
         const curQty = Number(off.quantity ?? 0);
         const hasNoUsages = (!Array.isArray(off.usages) || off.usages.length === 0) && liveConsumedBars === 0;
         const isBrokenAvailableZero = off.status === 'available' && curQty <= 0;
