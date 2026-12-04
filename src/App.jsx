@@ -16,7 +16,10 @@ export default function App() {
       window.matchMedia('(prefers-color-scheme: dark)').matches;
   });
 
-  const [currentUser, setCurrentUser] = useState(null);
+  const [currentUser, setCurrentUser] = useState(() => {
+    const token = typeof window !== 'undefined' ? getToken() : null;
+    return token ? { name: 'Admin', role: 'admin' } : null;
+  });
   const [profile, setProfile] = useState(null);
   const [projects, setProjects] = useState([]);
   const [categories, setCategories] = useState([]);
@@ -25,14 +28,18 @@ export default function App() {
   const [selectedProject, setSelectedProject] = useState(null);
   const [prefilledProjectForHire, setPrefilledProjectForHire] = useState('');
 
-  // Modals state (รองรับการจำแท็บและการรีโหลดหน้าเว็บ - ข้อกำหนด 14, 15)
+  // Modals state (เปิดหลังบ้านได้เฉพาะเจ้าของที่ล็อกอินแล้วเท่านั้น)
   const [isLoginOpen, setIsLoginOpen] = useState(false);
   const [isAdminOpen, setIsAdminOpen] = useState(() => {
+    const token = typeof window !== 'undefined' ? getToken() : null;
+    if (!token) return false;
     const hash = typeof window !== 'undefined' ? window.location.hash : '';
     if (hash && hash.startsWith('#admin')) return true;
     return typeof localStorage !== 'undefined' && localStorage.getItem('yutthakan_admin_open') === 'true';
   });
   const [adminInitialTab, setAdminInitialTab] = useState(() => {
+    const token = typeof window !== 'undefined' ? getToken() : null;
+    if (!token) return 'projects';
     const hash = typeof window !== 'undefined' ? window.location.hash : '';
     if (hash && hash.startsWith('#admin-')) {
       return hash.replace('#admin-', '');
@@ -41,13 +48,14 @@ export default function App() {
   });
   const [isForgotPasswordOpen, setIsForgotPasswordOpen] = useState(false);
 
-  // Sync admin open state to localStorage and URL hash
+  // Sync admin open state to localStorage and URL hash (and clear #admin hash for non-logged-in visitors)
   useEffect(() => {
-    localStorage.setItem('yutthakan_admin_open', isAdminOpen ? 'true' : 'false');
-    if (!isAdminOpen && window.location.hash.startsWith('#admin')) {
+    const allowedOpen = Boolean(currentUser && isAdminOpen);
+    localStorage.setItem('yutthakan_admin_open', allowedOpen ? 'true' : 'false');
+    if (!allowedOpen && window.location.hash.startsWith('#admin')) {
       history.replaceState(null, '', window.location.pathname + window.location.search);
     }
-  }, [isAdminOpen]);
+  }, [isAdminOpen, currentUser]);
 
   // Sync Dark mode with html class
   useEffect(() => {
@@ -128,15 +136,6 @@ export default function App() {
     handleScrollToContact();
   };
 
-  const handleOpenCadAi = () => {
-    setAdminInitialTab('cad_ai');
-    if (currentUser) {
-      setIsAdminOpen(true);
-    } else {
-      setIsLoginOpen(true);
-    }
-  };
-
   const unreadHireCount = messages.filter(m => m.status === 'unread').length;
   const footerTitle = profile?.name || 'ยุทธการ คำกลอน';
 
@@ -151,7 +150,6 @@ export default function App() {
         profile={profile}
         unreadHireCount={unreadHireCount}
         onOpenLogin={() => setIsLoginOpen(true)}
-        onOpenCadAi={handleOpenCadAi}
         onOpenAdmin={(tab) => {
           setAdminInitialTab(tab || 'projects');
           setIsAdminOpen(true);
@@ -169,7 +167,6 @@ export default function App() {
           onScrollToContact={handleScrollToContact}
           onScrollToPortfolio={handleScrollToPortfolio}
           onScrollToSiteLogs={handleScrollToSiteLogs}
-          onOpenCadAi={handleOpenCadAi}
         />
 
         {/* Portfolio Showcase Grid with Dynamic Categories */}
@@ -234,12 +231,14 @@ export default function App() {
         }}
       />
 
-      <AdminPanel
-        isOpen={isAdminOpen}
-        initialTab={adminInitialTab}
-        onClose={() => setIsAdminOpen(false)}
-        onRefreshData={loadData}
-      />
+      {currentUser && (
+        <AdminPanel
+          isOpen={isAdminOpen}
+          initialTab={adminInitialTab}
+          onClose={() => setIsAdminOpen(false)}
+          onRefreshData={loadData}
+        />
+      )}
 
     </div>
   );

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Shield, Sun, Moon, LogIn, LogOut, Layers, MessageSquare, Briefcase, User, ClipboardList, Bell, Compass } from 'lucide-react';
+import { Shield, Sun, Moon, LogIn, LogOut, Layers, MessageSquare, Briefcase, User, ClipboardList, Bell } from 'lucide-react';
 
 export default function Navbar({ 
   darkMode, 
@@ -8,7 +8,6 @@ export default function Navbar({
   profile,
   unreadHireCount = 0,
   onOpenLogin, 
-  onOpenCadAi,
   onOpenAdmin, 
   onLogout 
 }) {
@@ -51,17 +50,6 @@ export default function Navbar({
           <a href="#contact" className="hover:text-emerald-600 dark:hover:text-emerald-400 transition-colors flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-semibold">
             <Briefcase className="w-4 h-4" /> {profile?.contactBadgeText || 'ติดต่อจ้างงาน'}
           </a>
-          {onOpenCadAi && (
-            <button
-              type="button"
-              onClick={onOpenCadAi}
-              className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-emerald-600 hover:from-indigo-500 hover:to-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm transition-all"
-            >
-              <Compass className="w-3.5 h-3.5" />
-              <span>AI เขียนแบบ CAD</span>
-              <span className="px-1 py-0.2 rounded bg-rose-500 text-[9px] font-black">LIVE</span>
-            </button>
-          )}
         </nav>
 
         {/* Action Controls */}

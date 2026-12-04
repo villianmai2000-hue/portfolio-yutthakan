@@ -791,7 +791,7 @@ app.get('/api/backup', requireAdmin, async (req, res) => {
 // =========================================================================
 // AI AutoCAD Live Drawing Studio Endpoints (PDF / Image -> AutoCAD 2022 Live)
 // =========================================================================
-app.get('/api/cad-ai/jobs', async (req, res) => {
+app.get('/api/cad-ai/jobs', requireAdmin, async (req, res) => {
   try {
     const jobs = await DataService.getCadAiJobs();
     res.json({
@@ -809,7 +809,7 @@ const cadUpload = multer({
 });
 
 // Fast Binary Multipart Upload for PDF / Image (Zero Base64 JSON RAM overhead -> 502-proof on Render!)
-app.post('/api/cad-ai/analyze-upload', cadUpload.single('file'), async (req, res) => {
+app.post('/api/cad-ai/analyze-upload', requireAdmin, cadUpload.single('file'), async (req, res) => {
   try {
     const body = req.body || {};
     const title = body.title || '';
@@ -966,7 +966,7 @@ app.post('/api/cad-ai/analyze-upload', cadUpload.single('file'), async (req, res
   }
 });
 
-app.post('/api/cad-ai/analyze', async (req, res) => {
+app.post('/api/cad-ai/analyze', requireAdmin, async (req, res) => {
   try {
     const {
       title = '',
@@ -1118,7 +1118,7 @@ app.post('/api/cad-ai/jobs', async (req, res) => {
 });
 
 // Push existing job to top of Live AutoCAD queue
-app.post('/api/cad-ai/jobs/:id/push-live', async (req, res) => {
+app.post('/api/cad-ai/jobs/:id/push-live', requireAdmin, async (req, res) => {
   try {
     const updated = await DataService.updateCadAiJob(req.params.id, {
       status: 'queued',
@@ -1144,7 +1144,7 @@ app.post('/api/cad-ai/jobs/:id/mark-drawn', async (req, res) => {
   }
 });
 
-app.delete('/api/cad-ai/jobs/:id', async (req, res) => {
+app.delete('/api/cad-ai/jobs/:id', requireAdmin, async (req, res) => {
   try {
     await DataService.deleteCadAiJob(req.params.id);
     res.json({ success: true });
@@ -1176,7 +1176,7 @@ async function resolveFullJobForExport(job) {
 }
 
 // Reprocess an existing PDF job to refresh vectors + all decoded Thai/English texts (or detect scanned image!)
-app.post('/api/cad-ai/jobs/:id/reprocess', async (req, res) => {
+app.post('/api/cad-ai/jobs/:id/reprocess', requireAdmin, async (req, res) => {
   try {
     const job = await DataService.getCadAiJobById(req.params.id);
     if (!job) return res.status(404).json({ error: 'ไม่พบงาน CAD นี้' });
@@ -1212,7 +1212,7 @@ app.post('/api/cad-ai/jobs/:id/reprocess', async (req, res) => {
 });
 
 // Save client-side OCR + Vectorized CAD entities back into an existing job (for Scanned PDFs & Images!)
-app.put('/api/cad-ai/jobs/:id/entities', async (req, res) => {
+app.put('/api/cad-ai/jobs/:id/entities', requireAdmin, async (req, res) => {
   try {
     const job = await DataService.getCadAiJobById(req.params.id);
     if (!job) return res.status(404).json({ error: 'ไม่พบงาน CAD นี้' });

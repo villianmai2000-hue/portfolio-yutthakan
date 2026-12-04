@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { 
   Phone, MessageCircle, Download, CheckCircle2, Award, Briefcase, 
   FileCode2, Sparkles, ArrowRight, ClipboardList, Edit3, Camera, 
-  Image as ImageIcon, X, Check, Save, UserCheck, Shield, Compass
+  Image as ImageIcon, X, Check, Save, UserCheck, Shield
 } from 'lucide-react';
 import { api } from '../utils/api.js';
 import { compressUltraCompact } from '../utils/compressor.js';
@@ -13,8 +13,7 @@ export default function HeroProfile({
   onProfileUpdated,
   onScrollToContact, 
   onScrollToPortfolio, 
-  onScrollToSiteLogs,
-  onOpenCadAi
+  onScrollToSiteLogs
 }) {
   const [isQuickEditOpen, setIsQuickEditOpen] = useState(false);
   const [editForm, setEditForm] = useState(null);
@@ -203,18 +202,6 @@ export default function HeroProfile({
                       <MessageCircle className="w-4 h-4" />
                       <span>แชท LINE คุยงาน</span>
                     </a>
-
-                    {/* AI AutoCAD Live Shortcut Button */}
-                    {onOpenCadAi && (
-                      <button
-                        type="button"
-                        onClick={onOpenCadAi}
-                        className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-cyan-600 hover:from-indigo-500 hover:to-cyan-500 text-white text-sm font-semibold shadow-md shadow-indigo-600/20 transition-all flex items-center gap-2"
-                      >
-                        <Compass className="w-4 h-4" />
-                        <span>AI เขียนแบบ AutoCAD สด</span>
-                      </button>
-                    )}
 
                     {/* Direct Phone button */}
                     {profile.phone && (
