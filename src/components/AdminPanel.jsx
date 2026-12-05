@@ -1081,14 +1081,19 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
       }
     }
     try {
+      const activeSelectedIds = selectedOffcuts.map(o => o.id);
       const payload = {
         ...rebarForm,
-        ...(rebarForm.isReusedOffcut && selectedOffcuts.length > 0 ? {
-          reusedOffcutIds: selectedOffcutIds,
-          reusedOffcutId: selectedOffcutIds[0] || '',
+        ...(rebarForm.isReusedOffcut && activeSelectedIds.length > 0 ? {
+          reusedOffcutIds: activeSelectedIds,
+          reusedOffcutId: activeSelectedIds[0] || '',
           offcutInitialLength: Number(selectedOffcuts[0].length),
           offcutAvailableQty: Math.max(0, parseInt(selectedOffcuts[0].quantity ?? 0) || 0)
-        } : {}),
+        } : {
+          isReusedOffcut: false,
+          reusedOffcutIds: [],
+          reusedOffcutId: ''
+        }),
         ...(rebarForm.enableComboCut && !editingRebarItem ? {
           comboGroup: rebarForm.comboGroup || rebarForm.group,
           comboLabel: rebarForm.comboLabel || `ตัดผสมจาก ${rebarForm.label || rebarForm.rebarType} (${rebarForm.comboCutLength} ม.)`
@@ -1163,7 +1168,7 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
       showFeedback('success', 'ลบรายการและเศษเหล็กที่เชื่อมโยงเรียบร้อย');
       setRebarItems(prev => prev.filter(it => it.id !== id && it.id !== target?.comboPartnerId));
       if (target) {
-        setRebarOffcuts(prev => prev.filter(o => o.rebarItemId !== id && o.sourceItemId !== id && (!target.label || o.sourceLabel !== target.label)));
+        setRebarOffcuts(prev => prev.filter(o => o.rebarItemId !== id && o.sourceItemId !== id && (target.isReusedOffcut || !target.label || o.sourceLabel !== target.label)));
       }
       await loadRebarData(false);
     } catch (err) {
@@ -1422,8 +1427,10 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                   ? (Number(editingRebarItem.offcutBarsConsumed || editingRebarItem.offcutPiecesUsed || 0))
                   : 0));
         if (heldQty > 0) {
-          const restoredQty = Number(o.quantity ?? 0) + heldQty;
-          return { ...o, quantity: restoredQty, status: 'available' };
+          const rawRestored = Number(o.quantity ?? 0) + heldQty;
+          const origCap = Number(o.originalQuantity) || rawRestored;
+          const restoredQty = Math.min(origCap, rawRestored);
+          return { ...o, quantity: restoredQty, status: restoredQty > 0 ? 'available' : 'used' };
         }
         return o;
       });
@@ -2799,43 +2806,72 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                                 const isOffcutDepleted = linkedOffcuts.length > 0 && totalAvailOffcutQty === 0;
                                 const bestAvailOffcut = availableLinkedOffcuts[0] || null;
 
-                                // รายการปลายทางที่ดึงเศษจากแถวนี้ไปใช้ (สำหรับกล่องสี่เหลี่ยมใต้เศษเหลือ/เส้น กดแล้วไฟกระพริบชี้แถว!)
+                                // รายการปลายทางที่ดึงเศษจากแถวนี้ไปใช้ (จับคู่ทั้ง offcutId และ sourceItemId เพื่อไม่มีวันตกหล่น + แสดงความยาวเมื่อมีหลายความยาว)
+                                const hasMultipleOffcutLengths = new Set(linkedOffcuts.map(o => Number(o.length).toFixed(2))).size > 1;
+                                const offcutBreakdownTooltip = linkedOffcuts
+                                  .map(o => {
+                                    const origQ = Number(o.originalQuantity || o.quantity || 0);
+                                    const availQ = o.status === 'available' ? Number(o.quantity ?? 0) : 0;
+                                    return `${o.length} ม.: ${availQ > 0 ? `เหลือ ${availQ}/${origQ}` : `ใช้หมด 0/${origQ}`} ท่อน`;
+                                  })
+                                  .join(' • ');
                                 const consumerMap = new Map();
                                 rebarItems.forEach((consumer) => {
                                   if (consumer.id === item.id) return;
                                   if (Array.isArray(consumer.offcutAllocations) && consumer.offcutAllocations.length > 0) {
-                                    const matchedAllocs = consumer.offcutAllocations.filter(a => a.offcutId && linkedOffcutIdSet.has(a.offcutId));
+                                    const matchedAllocs = consumer.offcutAllocations.filter(a =>
+                                      (a.offcutId && linkedOffcutIdSet.has(a.offcutId)) ||
+                                      (a.sourceItemId && a.sourceItemId === item.id)
+                                    );
                                     if (matchedAllocs.length > 0) {
                                       const usedFromRow = matchedAllocs.reduce((s, a) => s + (Number(a.barsConsumed) || 0), 0);
+                                      const detailBadge = hasMultipleOffcutLengths
+                                        ? matchedAllocs.filter(a => Number(a.barsConsumed) > 0).map(a => `${a.offcutLength}ม.×${a.barsConsumed}`).join(', ')
+                                        : '';
                                       consumerMap.set(consumer.id, {
                                         itemId: consumer.id,
                                         label: consumer.label || consumer.member || 'รายการที่ดึงเศษไปใช้',
-                                        usedQty: usedFromRow
+                                        usedQty: usedFromRow,
+                                        detailBadge
                                       });
                                     }
-                                  } else if (consumer.reusedOffcutId && linkedOffcutIdSet.has(consumer.reusedOffcutId)) {
+                                  } else if (consumer.reusedOffcutId && (linkedOffcutIdSet.has(consumer.reusedOffcutId) || consumer.reusedSourceItemId === item.id)) {
                                     consumerMap.set(consumer.id, {
                                       itemId: consumer.id,
                                       label: consumer.label || consumer.member || 'รายการที่ดึงเศษไปใช้',
-                                      usedQty: Number(consumer.offcutBarsConsumed || consumer.offcutPiecesUsed || consumer.quantity || 0)
+                                      usedQty: Number(consumer.offcutBarsConsumed || consumer.offcutPiecesUsed || consumer.quantity || 0),
+                                      detailBadge: ''
                                     });
                                   }
                                 });
+                                const usageFallbackMap = new Map();
                                 linkedOffcuts.forEach((o) => {
                                   if (Array.isArray(o.usages)) {
                                     o.usages.forEach((u) => {
                                       if (u.itemId && !consumerMap.has(u.itemId)) {
                                         const liveConsumer = rebarItems.find(it => it.id === u.itemId);
                                         if (liveConsumer) {
-                                          consumerMap.set(u.itemId, {
+                                          const prev = usageFallbackMap.get(u.itemId) || {
                                             itemId: u.itemId,
                                             label: liveConsumer.label || u.itemLabel || 'รายการที่ดึงเศษไปใช้',
-                                            usedQty: Number(u.usedQty || 0)
-                                          });
+                                            usedQty: 0,
+                                            parts: []
+                                          };
+                                          prev.usedQty += Number(u.usedQty || 0);
+                                          prev.parts.push(`${o.length}ม.×${u.usedQty}`);
+                                          usageFallbackMap.set(u.itemId, prev);
                                         }
                                       }
                                     });
                                   }
+                                });
+                                usageFallbackMap.forEach((v, uid) => {
+                                  consumerMap.set(uid, {
+                                    itemId: v.itemId,
+                                    label: v.label,
+                                    usedQty: v.usedQty,
+                                    detailBadge: hasMultipleOffcutLengths ? v.parts.join(', ') : ''
+                                  });
                                 });
                                 const consumerLinks = Array.from(consumerMap.values());
                                 const manualUsedDest = consumerLinks.length === 0
@@ -3013,32 +3049,32 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                                                 type="button"
                                                 onClick={() => handleStartUseOffcut(bestAvailOffcut, item)}
                                                 className="w-4 h-4 rounded-full bg-emerald-500 hover:bg-emerald-400 ring-2 ring-emerald-200 dark:ring-emerald-900 shadow-sm hover:scale-125 transition-transform shrink-0 cursor-pointer"
-                                                title={`🟢 เศษยังเหลือพร้อมใช้ ${totalAvailOffcutQty} ท่อน — คลิกเพื่อดึงเศษจาก "${label}" ไปเพิ่มรายการถอดวัสดุทันที!`}
+                                                title={`🟢 เศษยังเหลือพร้อมใช้ ${totalAvailOffcutQty} ท่อน${offcutBreakdownTooltip ? ` (${offcutBreakdownTooltip})` : ''} — คลิกเพื่อดึงเศษจาก "${label}" ไปเพิ่มรายการถอดวัสดุทันที!`}
                                                 aria-label={`ดึงเศษจาก ${label} ไปใช้งาน`}
                                               />
                                             ) : isOffcutDepleted ? (
                                               <span
                                                 className="w-4 h-4 rounded-full bg-rose-500 ring-2 ring-rose-200 dark:ring-rose-900 shadow-sm shrink-0 inline-block"
-                                                title={`🔴 เศษจาก "${label}" ถูกนำไปใช้หมดแล้ว`}
+                                                title={`🔴 เศษจาก "${label}" ถูกนำไปใช้หมดแล้ว${offcutBreakdownTooltip ? ` (${offcutBreakdownTooltip})` : ''}`}
                                               />
                                             ) : null}
                                           </div>
 
                                           {/* แถวล่าง: กล่องสี่เหลี่ยมชื่อแถวที่ดึงเศษไปใช้ — กดแล้วเลื่อนไปแถวนั้นพร้อมไฟกระพริบ (ข้อ 5) */}
                                           {consumerLinks.length > 0 && (
-                                            <div className="flex flex-col items-end gap-1 max-w-[180px]">
+                                            <div className="flex flex-col items-end gap-1 max-w-[220px]">
                                               {consumerLinks.map((cLink) => (
                                                 <button
                                                   key={cLink.itemId}
                                                   type="button"
                                                   onClick={() => jumpToBbsRow(cLink.itemId)}
                                                   className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-indigo-300 dark:border-indigo-700 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-600 hover:text-white hover:border-indigo-600 text-[10px] font-bold shadow-sm transition-all max-w-full truncate cursor-pointer"
-                                                  title={`คลิกเพื่อแสดงไฟชี้ตำแหน่งแถว "${cLink.label}" (ใช้ไป ${cLink.usedQty} ท่อน)`}
+                                                  title={`คลิกเพื่อแสดงไฟชี้ตำแหน่งแถว "${cLink.label}" (ใช้ไป ${cLink.detailBadge || `${cLink.usedQty} ท่อน`})`}
                                                 >
                                                   <span className="shrink-0">↪</span>
                                                   <span className="truncate">{cLink.label}</span>
                                                   {cLink.usedQty > 0 && (
-                                                    <span className="shrink-0 opacity-80">({cLink.usedQty})</span>
+                                                    <span className="shrink-0 opacity-85">({cLink.detailBadge || cLink.usedQty})</span>
                                                   )}
                                                 </button>
                                               ))}
@@ -3079,7 +3115,7 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                                         }
                                         if (linkedOffcuts.length > 0 && totalAvailOffcutQty < offcutPieces) {
                                           return (
-                                            <span className="inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60" title={`เหลือพร้อมใช้ ${totalAvailOffcutQty} จากทั้งหมด ${offcutPieces} ท่อน`}>
+                                            <span className="inline-flex items-center whitespace-nowrap px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60" title={`เหลือพร้อมใช้ ${totalAvailOffcutQty} จากทั้งหมด ${offcutPieces} ท่อน${offcutBreakdownTooltip ? ` (${offcutBreakdownTooltip})` : ''}`}>
                                               เหลือ {totalAvailOffcutQty}/{offcutPieces} ท่อน
                                             </span>
                                           );
@@ -3159,10 +3195,12 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                                               usedFor: item.usedFor || '',
                                               note: item.note || '',
                                               isReusedOffcut: Boolean(item.isReusedOffcut),
-                                              reusedOffcutId: item.reusedOffcutId || '',
-                                              reusedOffcutIds: Array.isArray(item.reusedOffcutIds) && item.reusedOffcutIds.length > 0
-                                                ? item.reusedOffcutIds
-                                                : (item.reusedOffcutId ? [item.reusedOffcutId] : []),
+                                              reusedOffcutId: item.reusedOffcutId || item.offcutAllocations?.[0]?.offcutId || '',
+                                              reusedOffcutIds: Array.from(new Set([
+                                                ...(Array.isArray(item.offcutAllocations) ? item.offcutAllocations.map(a => a.offcutId) : []),
+                                                ...(Array.isArray(item.reusedOffcutIds) ? item.reusedOffcutIds : []),
+                                                ...(item.reusedOffcutId ? [item.reusedOffcutId] : [])
+                                              ].filter(Boolean))),
                                               useCustomPiecesPerBar: Boolean(item.useCustomPiecesPerBar),
                                               customPiecesPerBar: Number(item.customPiecesPerBar) || Number(item.piecesPerBar) || Number(item.piecesPerStandardBar) || 1,
                                               enableComboCut: false,
@@ -3573,10 +3611,15 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                                   <td className="p-3">
                                     <div className="flex items-center gap-1.5">
                                       <input
+                                        key={`${offcut.id}-${offcut.usedFor || ''}`}
                                         type="text"
                                         defaultValue={offcut.usedFor || ''}
                                         placeholder="เช่น นำไปเสริมคาน B2"
-                                        onBlur={(e) => handleUpdateOffcutNote(offcut.id, e.target.value)}
+                                        onBlur={(e) => {
+                                          if (e.target.value.trim() !== (offcut.usedFor || '').trim()) {
+                                            handleUpdateOffcutNote(offcut.id, e.target.value);
+                                          }
+                                        }}
                                         className="flex-1 px-2.5 py-1 text-xs rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white"
                                       />
                                     </div>

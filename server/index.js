@@ -673,10 +673,9 @@ end
 // ========================================================
 app.get('/api/rebar/export/bbs.xlsx', async (req, res) => {
   try {
-    const [items, offcuts] = await Promise.all([
-      DataService.getRebarItems(),
-      DataService.getRebarOffcuts()
-    ]);
+    // เรียก getRebarOffcuts ก่อน getRebarItems เพื่อให้ PASS 0 ซ่อมลิงก์ที่หลุดและรวมเศษซ้ำครบก่อนส่งออก
+    const offcuts = await DataService.getRebarOffcuts();
+    const items = await DataService.getRebarItems();
 
     const xlsxBuffer = await buildBbsWorkbookBuffer(items, offcuts, {
       sortBy: req.query.sortBy || 'size',

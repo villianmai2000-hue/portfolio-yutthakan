@@ -633,33 +633,48 @@ export async function buildBbsWorkbookBuffer(allItems, allOffcuts = [], options 
       ? Number(item.offcutQuantity)
       : (Array.isArray(item.offcutPiecesList) ? item.offcutPiecesList.reduce((s, o) => s + (Number(o.quantity) || 0), 0) : 0);
 
-    // หาปลายทางที่ดึงเศษจากแถวนี้ไปใช้
+    // หาปลายทางที่ดึงเศษจากแถวนี้ไปใช้ (จับคู่ทั้ง offcutId และ sourceItemId + แสดงความยาวเมื่อมีหลายความยาว)
+    const hasMultipleOffcutLengths = new Set(linkedOffcuts.map(o => Number(o.length).toFixed(2))).size > 1;
     const consumerTexts = [];
     const seenConsumers = new Set();
     allItems.forEach(c => {
       if (c.id === item.id) return;
       if (Array.isArray(c.offcutAllocations) && c.offcutAllocations.length > 0) {
-        const matched = c.offcutAllocations.filter(a => a.offcutId && linkedOffcutIdSet.has(a.offcutId));
+        const matched = c.offcutAllocations.filter(a =>
+          (a.offcutId && linkedOffcutIdSet.has(a.offcutId)) ||
+          (a.sourceItemId && a.sourceItemId === item.id)
+        );
         if (matched.length > 0) {
           const usedBars = matched.reduce((s, a) => s + (Number(a.barsConsumed) || 0), 0);
+          const detailTxt = hasMultipleOffcutLengths
+            ? matched.filter(a => Number(a.barsConsumed) > 0).map(a => `${a.offcutLength}ม.×${a.barsConsumed}`).join(', ')
+            : `${usedBars} ท่อน`;
           seenConsumers.add(c.id);
-          consumerTexts.push(`↪ ${(c.label || c.member || '').trim()} (${usedBars} ท่อน)`);
+          consumerTexts.push(`↪ ${(c.label || c.member || '').trim()} (${detailTxt || `${usedBars} ท่อน`})`);
         }
-      } else if (c.reusedOffcutId && linkedOffcutIdSet.has(c.reusedOffcutId)) {
+      } else if (c.reusedOffcutId && (linkedOffcutIdSet.has(c.reusedOffcutId) || c.reusedSourceItemId === item.id)) {
         const usedBars = Number(c.offcutBarsConsumed || c.offcutPiecesUsed || c.quantity || 0);
         seenConsumers.add(c.id);
         consumerTexts.push(`↪ ${(c.label || c.member || '').trim()} (${usedBars} ท่อน)`);
       }
     });
+    const usageOnlyMap = new Map();
     linkedOffcuts.forEach(o => {
       if (Array.isArray(o.usages)) {
         o.usages.forEach(u => {
           if (u.itemId && !seenConsumers.has(u.itemId)) {
-            seenConsumers.add(u.itemId);
-            consumerTexts.push(`↪ ${(u.itemLabel || '').trim()} (${u.usedQty} ท่อน)`);
+            const prev = usageOnlyMap.get(u.itemId) || { label: (u.itemLabel || '').trim(), qty: 0, parts: [] };
+            prev.qty += Number(u.usedQty || 0);
+            prev.parts.push(`${o.length}ม.×${u.usedQty}`);
+            usageOnlyMap.set(u.itemId, prev);
           }
         });
       }
+    });
+    usageOnlyMap.forEach((v, uid) => {
+      seenConsumers.add(uid);
+      const detailTxt = hasMultipleOffcutLengths ? v.parts.join(', ') : `${v.qty} ท่อน`;
+      consumerTexts.push(`↪ ${v.label} (${detailTxt})`);
     });
 
     // หาต้นทางที่แถวนี้ดึงเศษมาใช้
