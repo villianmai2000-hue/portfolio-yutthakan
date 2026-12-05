@@ -1655,61 +1655,214 @@ export const DataService = {
       });
     }
 
-    // บันทึกเศษที่เหลือจากการตัดเศษท่อนเดิม (เฉพาะ >= 0.10 ม.) กลับเข้าคลัง
+    // บันทึกเศษที่เหลือจากการตัดเศษท่อนเดิม (เฉพาะ >= 0.10 ม.) กลับเข้าคลัง (แบบ upsert ไม่สร้างซ้ำถ้ามีรายการเดิมที่ถูกดึงใช้แล้ว)
+    const recycledLabel = `เศษตัดต่อจาก ${offcut.sourceLabel || calculated.label} (${offcutLen}m -> ${cutLen}m)`;
+    const recordRecycled = async (lenVal, qtyVal) => {
+      if (lenVal < 0.1 || qtyVal <= 0) return;
+      await this.upsertGeneratedOffcut({
+        sourceLabel: recycledLabel,
+        group: calculated.group || offcut.group || '',
+        rebarType: calculated.rebarType || offcut.rebarType,
+        length: lenVal,
+        quantity: qtyVal,
+        unitWeight: calculated.weightPerMeter || unitW,
+        usedFor: '',
+        rebarItemId: calculated.id,
+        sourceItemId: calculated.id,
+        isRecycled: true
+      });
+    };
+
     if (actualPiecesFromOffcut > 0) {
       if (actualPiecesFromOffcut % piecesPerOffcutBar === 0) {
         const remLength = Number(Math.max(0, offcutLen - (piecesPerOffcutBar * cutLen)).toFixed(2));
-        if (remLength >= 0.1 && consumedBars > 0) {
-          await this.createRebarOffcut({
-            sourceLabel: `เศษตัดต่อจาก ${offcut.sourceLabel || calculated.label} (${offcutLen}m -> ${cutLen}m)`,
-            group: calculated.group || offcut.group || '',
-            rebarType: calculated.rebarType || offcut.rebarType,
-            length: remLength,
-            quantity: consumedBars,
-            unitWeight: calculated.weightPerMeter || unitW,
-            status: 'available',
-            usedFor: '',
-            rebarItemId: calculated.id,
-            sourceItemId: calculated.id
-          });
-        }
+        await recordRecycled(remLength, consumedBars);
       } else {
         const fullOffBars = consumedBars - 1;
         const rFull = Number(Math.max(0, offcutLen - (piecesPerOffcutBar * cutLen)).toFixed(2));
-        if (rFull >= 0.1 && fullOffBars > 0) {
-          await this.createRebarOffcut({
-            sourceLabel: `เศษตัดต่อจาก ${offcut.sourceLabel || calculated.label} (${offcutLen}m -> ${cutLen}m)`,
-            group: calculated.group || offcut.group || '',
-            rebarType: calculated.rebarType || offcut.rebarType,
-            length: rFull,
-            quantity: fullOffBars,
-            unitWeight: calculated.weightPerMeter || unitW,
-            status: 'available',
-            usedFor: '',
-            rebarItemId: calculated.id,
-            sourceItemId: calculated.id
-          });
-        }
+        await recordRecycled(rFull, fullOffBars);
         const lastOffPcs = actualPiecesFromOffcut - (fullOffBars * piecesPerOffcutBar);
         const rLast = Number(Math.max(0, offcutLen - (lastOffPcs * cutLen)).toFixed(2));
-        if (rLast >= 0.1) {
-          await this.createRebarOffcut({
-            sourceLabel: `เศษตัดต่อจาก ${offcut.sourceLabel || calculated.label} (${offcutLen}m -> ${cutLen}m)`,
-            group: calculated.group || offcut.group || '',
-            rebarType: calculated.rebarType || offcut.rebarType,
-            length: rLast,
-            quantity: 1,
-            unitWeight: calculated.weightPerMeter || unitW,
-            status: 'available',
-            usedFor: '',
-            rebarItemId: calculated.id,
-            sourceItemId: calculated.id
-          });
-        }
+        await recordRecycled(rLast, 1);
       }
     }
 
     return true;
+  },
+
+  // อัปเดตหรือสร้างเศษ 1 รายการโดยไม่สร้างซ้ำ (รักษายอด usages เดิมที่แถวอื่นดึงไปใช้แล้ว!)
+  async upsertGeneratedOffcut(data) {
+    const database = await connectDB();
+    const ownerId = data.sourceItemId || data.rebarItemId;
+    const targetLen = Number(data.length) || 0;
+    const newOrigQty = Math.max(1, parseInt(data.quantity) || 1);
+    const isRecycled = Boolean(data.isRecycled || String(data.sourceLabel || '').startsWith('เศษตัดต่อจาก'));
+
+    let ownerOffcuts = [];
+    if (ownerId) {
+      if (database) {
+        ownerOffcuts = await database.collection('rebar_offcuts').find({
+          $or: [{ rebarItemId: ownerId }, { sourceItemId: ownerId }]
+        }).toArray();
+      } else {
+        ownerOffcuts = readLocalJson('rebar_offcuts', DEFAULT_REBAR_OFFCUTS).filter(
+          o => o.rebarItemId === ownerId || o.sourceItemId === ownerId
+        );
+      }
+    }
+
+    const matches = ownerOffcuts.filter(o => {
+      const oIsRecycled = String(o.sourceLabel || '').startsWith('เศษตัดต่อจาก');
+      if (oIsRecycled !== isRecycled) return false;
+      if (isRecycled && String(o.sourceLabel || '').trim() !== String(data.sourceLabel || '').trim()) return false;
+      return Math.abs(Number(o.length) - targetLen) < 0.02;
+    });
+
+    if (matches.length === 0) {
+      return await this.createRebarOffcut(data);
+    }
+
+    // เลือกรายการหลัก (ให้ความสำคัญกับรายการที่มี usages เดิมอยู่เพื่อไม่ให้ลิงก์ของแถวปลายทางขาด)
+    const sortedMatches = [...matches].sort((a, b) => {
+      const aUsed = (Array.isArray(a.usages) ? a.usages.reduce((s, u) => s + (Number(u.usedQty) || 0), 0) : 0) + (Number(a.usedQuantity) || 0);
+      const bUsed = (Array.isArray(b.usages) ? b.usages.reduce((s, u) => s + (Number(u.usedQty) || 0), 0) : 0) + (Number(b.usedQuantity) || 0);
+      if (bUsed !== aUsed) return bUsed - aUsed;
+      return String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+    });
+
+    const canonical = sortedMatches[0];
+    const duplicates = sortedMatches.slice(1);
+
+    // รวม usages จากทุกรายการซ้ำ (ไม่นับซ้ำ itemId เดียวกัน)
+    const usageMap = new Map();
+    for (const m of sortedMatches) {
+      if (Array.isArray(m.usages)) {
+        for (const u of m.usages) {
+          if (u?.itemId && !usageMap.has(u.itemId)) usageMap.set(u.itemId, u);
+        }
+      }
+    }
+    const mergedUsages = Array.from(usageMap.values());
+    const totalUsed = mergedUsages.length > 0
+      ? mergedUsages.reduce((s, u) => s + (Number(u.usedQty) || 0), 0)
+      : Math.max(0, Number(canonical.usedQuantity) || 0);
+
+    const nextAvailQty = Math.max(0, newOrigQty - totalUsed);
+    const nextStatus = nextAvailQty > 0 ? 'available' : 'used';
+    const rebarType = (data.rebarType || data.barType || canonical.rebarType || 'DB20').toUpperCase().trim();
+    const unitWeight = Number(data.unitWeight) || Number(canonical.unitWeight) || REBAR_UNIT_WEIGHTS[rebarType] || getUnitWeight(rebarType, 2.47);
+    const weightKg = Number((targetLen * nextAvailQty * unitWeight).toFixed(2));
+
+    const updated = await this.updateRebarOffcut(canonical.id, {
+      sourceLabel: data.sourceLabel || canonical.sourceLabel,
+      group: data.group !== undefined ? data.group : (canonical.group || ''),
+      rebarType,
+      barType: rebarType,
+      length: targetLen,
+      originalQuantity: newOrigQty,
+      usedQuantity: totalUsed,
+      quantity: nextAvailQty,
+      usages: mergedUsages,
+      unitWeight,
+      weightKg,
+      status: nextStatus,
+      usedFor: mergedUsages.length > 0
+        ? mergedUsages.map(u => `${u.itemLabel} (${u.usedQty} ท่อน)`).join(', ')
+        : (data.usedFor !== undefined ? data.usedFor : (canonical.usedFor || '')),
+      usedAt: nextAvailQty > 0 ? null : (canonical.usedAt || new Date().toISOString()),
+      rebarItemId: ownerId,
+      sourceItemId: ownerId,
+      reservedIntent: data.reservedIntent !== undefined ? Boolean(data.reservedIntent) : Boolean(canonical.reservedIntent)
+    });
+
+    // ลบรายการซ้ำทิ้ง และรีแมปแถวปลายทางที่ชี้มาที่รายการซ้ำให้ชี้ไป canonical.id แทน
+    for (const dup of duplicates) {
+      await this.remapAndDeleteDuplicateOffcut(dup.id, canonical.id);
+    }
+
+    return updated;
+  },
+
+  async remapAndDeleteDuplicateOffcut(oldOffcutId, canonicalOffcutId) {
+    if (!oldOffcutId || oldOffcutId === canonicalOffcutId) return;
+    const database = await connectDB();
+    const allItems = database
+      ? await database.collection('rebar_items').find({}).toArray()
+      : readLocalJson('rebar_items', DEFAULT_REBAR_ITEMS);
+
+    let localItemsMutated = false;
+    for (let i = 0; i < allItems.length; i++) {
+      const it = allItems[i];
+      let changed = false;
+      const patch = {};
+      if (it.reusedOffcutId === oldOffcutId) {
+        patch.reusedOffcutId = canonicalOffcutId;
+        changed = true;
+      }
+      if (Array.isArray(it.reusedOffcutIds) && it.reusedOffcutIds.includes(oldOffcutId)) {
+        patch.reusedOffcutIds = Array.from(new Set(it.reusedOffcutIds.map(x => x === oldOffcutId ? canonicalOffcutId : x)));
+        changed = true;
+      }
+      if (Array.isArray(it.offcutAllocations) && it.offcutAllocations.some(a => a.offcutId === oldOffcutId)) {
+        patch.offcutAllocations = it.offcutAllocations.map(a => a.offcutId === oldOffcutId ? { ...a, offcutId: canonicalOffcutId } : a);
+        changed = true;
+      }
+      if (changed) {
+        if (database) {
+          await database.collection('rebar_items').updateOne({ id: it.id }, { $set: patch });
+        } else {
+          allItems[i] = { ...it, ...patch };
+          localItemsMutated = true;
+        }
+      }
+    }
+    if (localItemsMutated && !database) {
+      writeLocalJson('rebar_items', allItems);
+    }
+    await this.deleteRebarOffcut(oldOffcutId);
+  },
+
+  // ซิงก์เศษทั้งหมดที่เกิดจากรายการหลัก (หรือเส้นใหม่ของ Hybrid Reuse) แบบไร้รายการซ้ำ และหักยอดที่คนอื่นใช้ไปแล้วเสมอ!
+  async syncGeneratedOffcutsForItem(calculated, desiredNormalList = []) {
+    const id = calculated.id;
+    const database = await connectDB();
+    const existingAll = database
+      ? await database.collection('rebar_offcuts').find({ $or: [{ rebarItemId: id }, { sourceItemId: id }] }).toArray()
+      : readLocalJson('rebar_offcuts', DEFAULT_REBAR_OFFCUTS).filter(o => o.rebarItemId === id || o.sourceItemId === id);
+
+    const existingNormal = existingAll.filter(o => !String(o.sourceLabel || '').startsWith('เศษตัดต่อจาก'));
+    const keepIds = new Set();
+
+    for (const off of desiredNormalList) {
+      const lenVal = Number(off.length) || 0;
+      const qtyVal = Math.max(0, parseInt(off.quantity) || 0);
+      if (lenVal <= 0.05 || qtyVal <= 0) continue;
+      const saved = await this.upsertGeneratedOffcut({
+        sourceLabel: calculated.label,
+        group: calculated.group,
+        rebarType: calculated.rebarType,
+        length: lenVal,
+        quantity: qtyVal,
+        unitWeight: calculated.weightPerMeter,
+        usedFor: calculated.usedFor || '',
+        rebarItemId: calculated.id,
+        sourceItemId: calculated.id,
+        reservedIntent: Boolean(calculated.useCustomPiecesPerBar),
+        isRecycled: false
+      });
+      if (saved?.id) keepIds.add(saved.id);
+    }
+
+    // เก็บกวาดเศษปกติเก่าที่ความยาวนี้ไม่ได้ผลิตแล้ว (เช่น แก้ความยาวตัดใหม่)
+    for (const old of existingNormal) {
+      if (keepIds.has(old.id)) continue;
+      const hasUsages = (Array.isArray(old.usages) && old.usages.length > 0) || Number(old.usedQuantity || 0) > 0;
+      if (!hasUsages) {
+        await this.deleteRebarOffcut(old.id);
+      } else {
+        await this.updateRebarOffcut(old.id, { quantity: 0, weightKg: 0, status: 'used' });
+      }
+    }
   },
 
   async handleDeductAndRecycleOffcut(calculated) {
@@ -1948,15 +2101,20 @@ export const DataService = {
         { id },
         { $set: calculated }
       );
-      // ลบเศษสถานะ available เก่าที่เกิดจากรายการนี้ (ทั้งเศษตัดต่อและเศษเส้นใหม่) แล้วสร้างชุดใหม่ให้ตรงเป๊ะ
+      // ลบเฉพาะเศษตัดต่อ ('เศษตัดต่อจาก...') ที่ยังไม่มีใครดึงไปใช้ (ไม่ลบเศษปกติที่ถูกคนอื่นดึงใช้แล้ว!)
       if (calculated.materialCategory !== 'plate' && calculated.materialCategory !== 'concrete') {
         try {
           await database.collection('rebar_offcuts').deleteMany({
             status: 'available',
-            $or: [{ rebarItemId: id }, { sourceItemId: id }]
+            sourceLabel: { $regex: /^เศษตัดต่อจาก/ },
+            $and: [
+              { $or: [{ rebarItemId: id }, { sourceItemId: id }] },
+              { $or: [{ usedQuantity: { $exists: false } }, { usedQuantity: 0 }] },
+              { $or: [{ usages: { $exists: false } }, { usages: { $size: 0 } }] }
+            ]
           });
         } catch (e) {
-          console.warn('Error clearing old linked offcuts on update in db:', e.message);
+          console.warn('Error clearing old unused recycled offcuts on update in db:', e.message);
         }
       }
     } else {
@@ -1967,52 +2125,32 @@ export const DataService = {
       writeLocalJson('rebar_items', items);
       if (calculated.materialCategory !== 'plate' && calculated.materialCategory !== 'concrete') {
         const offcuts = readLocalJson('rebar_offcuts', DEFAULT_REBAR_OFFCUTS);
-        const keptOffcuts = offcuts.filter(o =>
-          o.status !== 'available' || (o.rebarItemId !== id && o.sourceItemId !== id)
-        );
+        const keptOffcuts = offcuts.filter(o => {
+          const isMine = o.rebarItemId === id || o.sourceItemId === id;
+          const isUnusedRecycled = String(o.sourceLabel || '').startsWith('เศษตัดต่อจาก') && o.status === 'available' && !Number(o.usedQuantity || 0) && (!Array.isArray(o.usages) || o.usages.length === 0);
+          return !(isMine && isUnusedRecycled);
+        });
         writeLocalJson('rebar_offcuts', keptOffcuts);
       }
     }
 
-    // 5) ซิงก์เศษเข้าคลังและตัดยอดเศษต้นทางตามค่าใหม่ทั้งหมด
+    // 5) ซิงก์เศษเข้าคลังแบบ Upsert (ไม่สร้างเศษซ้ำ + หักลบยอดที่แถวอื่นดึงไปใช้แล้วเสมอ!)
     if (calculated.materialCategory !== 'plate' && calculated.materialCategory !== 'concrete') {
       if (calculated.isReusedOffcut) {
-        // ตัดยอดเศษต้นทางชุดใหม่ + บันทึกเศษที่เหลือจากการตัดเศษ (เช่น 0.15 ม. x 2 ท่อน)
+        // ตัดยอดเศษต้นทางชุดใหม่ + บันทึกเศษตัดต่อใหม่ (แบบ upsert)
         if (calculated.reusedOffcutId || (Array.isArray(calculated.offcutAllocations) && calculated.offcutAllocations.length > 0)) {
           await this.handleDeductAndRecycleOffcut(calculated);
         }
-        // หากเป็น Hybrid Reuse (มีส่วนเกินต้องเปิดเส้นมาตรฐานเพิ่ม) -> บันทึกเศษจากเส้นมาตรฐานใหม่เข้าคลังด้วย
-        if (calculated.overflowQuantity > 0 && Array.isArray(calculated.newBarOffcutPiecesList) && calculated.newBarOffcutPiecesList.length > 0) {
-          for (const off of calculated.newBarOffcutPiecesList) {
-            await this.createRebarOffcut({
-              sourceLabel: calculated.label,
-              group: calculated.group,
-              rebarType: calculated.rebarType,
-              length: off.length,
-              quantity: off.quantity,
-              unitWeight: calculated.weightPerMeter,
-              usedFor: calculated.usedFor || '',
-              rebarItemId: calculated.id,
-              sourceItemId: calculated.id,
-              reservedIntent: Boolean(calculated.useCustomPiecesPerBar)
-            });
-          }
-        }
-      } else if (calculated.totalOffcutLength > 0 && calculated.offcutPiecesList && calculated.offcutPiecesList.length > 0) {
-        for (const off of calculated.offcutPiecesList) {
-          await this.createRebarOffcut({
-            sourceLabel: calculated.label,
-            group: calculated.group,
-            rebarType: calculated.rebarType,
-            length: off.length,
-            quantity: off.quantity,
-            unitWeight: calculated.weightPerMeter,
-            usedFor: calculated.usedFor || '',
-            rebarItemId: calculated.id,
-            sourceItemId: calculated.id,
-            reservedIntent: Boolean(calculated.useCustomPiecesPerBar)
-          });
-        }
+        // ซิงก์เศษที่เกิดจากเส้นมาตรฐานใหม่ของ Hybrid Reuse (เช่น T23 แก้จาก 25 -> 36 เส้น จะอัปเดตท่อนเดิมจาก 0/25 -> 11/36 แทนการสร้างซ้ำ!)
+        const newBarOffcuts = (calculated.overflowQuantity > 0 && Array.isArray(calculated.newBarOffcutPiecesList))
+          ? calculated.newBarOffcutPiecesList
+          : [];
+        await this.syncGeneratedOffcutsForItem(calculated, newBarOffcuts);
+      } else {
+        const normalOffcuts = (calculated.totalOffcutLength > 0 && Array.isArray(calculated.offcutPiecesList))
+          ? calculated.offcutPiecesList
+          : [];
+        await this.syncGeneratedOffcutsForItem(calculated, normalOffcuts);
       }
     }
 
@@ -2055,9 +2193,11 @@ export const DataService = {
       if (returnQty <= 0 && !matchedUsage) continue;
 
       const nextUsages = prevUsages.filter(u => u.itemId !== existing.id);
-      const maxOrig = Number(offcut.originalQuantity) || ((Number(offcut.quantity) || 0) + (Number(offcut.usedQuantity) || 0) + returnQty);
-      const nextQty = Math.min(maxOrig, (Number(offcut.quantity) || 0) + returnQty);
       const nextUsedQty = nextUsages.reduce((s, u) => s + (Number(u.usedQty) || 0), 0);
+      const maxOrig = Number(offcut.originalQuantity) || ((Number(offcut.quantity) || 0) + (Number(offcut.usedQuantity) || 0) + returnQty);
+      const nextQty = prevUsages.length > 0
+        ? Math.max(0, maxOrig - nextUsedQty)
+        : Math.min(maxOrig, (Number(offcut.quantity) || 0) + returnQty);
       const unitW = Number(offcut.unitWeight) || getUnitWeight(offcut.rebarType, 2.47);
       await this.updateRebarOffcut(offcut.id, {
         originalQuantity: maxOrig,
@@ -2138,66 +2278,215 @@ export const DataService = {
   },
 
   // --- Rebar Offcuts Inventory (คลังเศษเหล็กสะสม & การนำเศษกลับมาใช้) ---
+  _syncOffcutsPromise: null,
+
   async getRebarOffcuts() {
+    if (this._syncOffcutsPromise) {
+      return await this._syncOffcutsPromise;
+    }
+    const run = this._getAndSyncRebarOffcuts();
+    this._syncOffcutsPromise = run;
+    try {
+      return await run;
+    } finally {
+      if (this._syncOffcutsPromise === run) {
+        this._syncOffcutsPromise = null;
+      }
+    }
+  },
+
+  async _getAndSyncRebarOffcuts() {
     const database = await connectDB();
     let offcuts = database
       ? await database.collection('rebar_offcuts').find({}).sort({ createdAt: -1 }).toArray()
       : readLocalJson('rebar_offcuts', DEFAULT_REBAR_OFFCUTS);
 
-    // ระบบตรวจสอบและซ่อมแซมจำนวนท่อนเศษให้ตรงกับตาราง BBS อัตโนมัติ (แก้เคสจำนวนท่อนเศษค้างเป็น 0 หรือไม่ตรง)
+    // ระบบตรวจจับ-รวมรายการเศษซ้ำอัตโนมัติ (แก้เคส T20/T21/T23/T24 ที่มียอดเก่า-ใหม่ค้างซ้ำหลังแก้ไข) + ซิงก์จำนวนท่อนจริง
     try {
       const items = database
         ? await database.collection('rebar_items').find({}).toArray()
         : readLocalJson('rebar_items', DEFAULT_REBAR_ITEMS);
       const itemById = new Map(items.map(it => [it.id, it]));
-      const consumersByOffcutId = new Map();
-      const addConsumerUsage = (offId, bars) => {
-        if (!offId) return;
-        consumersByOffcutId.set(offId, (consumersByOffcutId.get(offId) || 0) + bars);
+
+      // รวบรวมการใช้งานจริงจาก rebar_items (source of truth) แยกตาม offcutId
+      const liveUsageMapByOffcutId = new Map(); // offcutId -> Map<consumerItemId, usageObj>
+      const recordLiveConsumer = (offId, consumerItem, bars, pcs) => {
+        if (!offId || !consumerItem || bars <= 0) return;
+        if (!liveUsageMapByOffcutId.has(offId)) liveUsageMapByOffcutId.set(offId, new Map());
+        liveUsageMapByOffcutId.get(offId).set(consumerItem.id, {
+          itemId: consumerItem.id,
+          itemLabel: consumerItem.label || consumerItem.member || 'รายการดึงเศษ',
+          group: consumerItem.group || '',
+          usedQty: bars,
+          cutPieces: pcs || bars,
+          cutLength: Number(consumerItem.cutLength) || 0,
+          usedAt: consumerItem.updatedAt || new Date().toISOString()
+        });
       };
       for (const it of items) {
         if (Array.isArray(it.offcutAllocations) && it.offcutAllocations.length > 0) {
           for (const a of it.offcutAllocations) {
-            addConsumerUsage(a.offcutId, Number(a.barsConsumed) || 0);
+            recordLiveConsumer(a.offcutId, it, Number(a.barsConsumed) || 0, Number(a.piecesProduced) || 0);
           }
         } else if (it.reusedOffcutId) {
-          addConsumerUsage(it.reusedOffcutId, Number(it.offcutBarsConsumed) || Number(it.offcutPiecesUsed) || Number(it.quantity) || 0);
+          recordLiveConsumer(
+            it.reusedOffcutId,
+            it,
+            Number(it.offcutBarsConsumed) || Number(it.offcutPiecesUsed) || Number(it.quantity) || 0,
+            Number(it.offcutPiecesUsed) || Number(it.quantity) || 0
+          );
         }
       }
 
+      const getExpectedQtyFromItem = (srcItem, len, isRecycled) => {
+        if (!srcItem || isRecycled) return 0;
+        const list = srcItem.isReusedOffcut
+          ? (Array.isArray(srcItem.newBarOffcutPiecesList) && srcItem.newBarOffcutPiecesList.length > 0
+              ? srcItem.newBarOffcutPiecesList
+              : (Array.isArray(srcItem.offcutPiecesList) ? srcItem.offcutPiecesList : []))
+          : (Array.isArray(srcItem.offcutPiecesList) ? srcItem.offcutPiecesList : []);
+        if (list.length > 0) {
+          const matched = list.find(p => Math.abs(Number(p.length) - Number(len)) < 0.02);
+          return matched ? Number(matched.quantity) : 0;
+        }
+        return !srcItem.isReusedOffcut ? Number(srcItem.offcutQuantity || 0) : 0;
+      };
+
+      // PASS 1: ตรวจและรวมรายการเศษซ้ำที่มี (sourceItemId, length) เดียวกัน (เช่น T20, T21, T23, T24)
+      const dupGroups = new Map();
+      for (const off of offcuts) {
+        const srcItem = itemById.get(off.rebarItemId) || itemById.get(off.sourceItemId);
+        if (!srcItem) continue;
+        const isRecycled = String(off.sourceLabel || '').startsWith('เศษตัดต่อจาก');
+        const key = isRecycled
+          ? `${srcItem.id}::R::${String(off.sourceLabel || '').trim()}::${Number(off.length).toFixed(2)}`
+          : `${srcItem.id}::N::${Number(off.length).toFixed(2)}`;
+        if (!dupGroups.has(key)) dupGroups.set(key, { srcItem, isRecycled, list: [] });
+        dupGroups.get(key).list.push(off);
+      }
+
+      let anyDeduped = false;
+      for (const { srcItem, isRecycled, list } of dupGroups.values()) {
+        if (list.length <= 1) continue;
+
+        // เลือกตัวหลักที่มี live consumer ชี้อยู่ เพื่อไม่ให้ลิงก์ปลายทางขาด
+        const scored = [...list].sort((a, b) => {
+          const aLive = liveUsageMapByOffcutId.get(a.id)?.size || 0;
+          const bLive = liveUsageMapByOffcutId.get(b.id)?.size || 0;
+          if (bLive !== aLive) return bLive - aLive;
+          const aUsed = Number(a.usedQuantity || 0) + (Array.isArray(a.usages) ? a.usages.length : 0);
+          const bUsed = Number(b.usedQuantity || 0) + (Array.isArray(b.usages) ? b.usages.length : 0);
+          if (bUsed !== aUsed) return bUsed - aUsed;
+          return String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
+        });
+
+        const canonical = scored[0];
+        const duplicates = scored.slice(1);
+
+        // รวม live usages จากทุกตัวในกลุ่ม (กรองเฉพาะ consumer ที่ยังมีตัวตนอยู่ใน items)
+        const mergedUsageMap = new Map();
+        for (const rec of scored) {
+          const liveMap = liveUsageMapByOffcutId.get(rec.id);
+          if (liveMap) {
+            for (const [cid, u] of liveMap.entries()) mergedUsageMap.set(cid, u);
+          }
+          if (Array.isArray(rec.usages)) {
+            for (const u of rec.usages) {
+              if (u?.itemId && itemById.has(u.itemId) && !mergedUsageMap.has(u.itemId)) {
+                mergedUsageMap.set(u.itemId, u);
+              }
+            }
+          }
+        }
+        const mergedUsages = Array.from(mergedUsageMap.values());
+        const totalUsed = mergedUsages.reduce((s, u) => s + (Number(u.usedQty) || 0), 0);
+        const expectedOrig = getExpectedQtyFromItem(srcItem, canonical.length, isRecycled)
+          || Math.max(...scored.map(r => Number(r.originalQuantity || r.quantity || 0)), totalUsed);
+        const nextQty = Math.max(0, expectedOrig - totalUsed);
+        const nextStatus = nextQty > 0 ? 'available' : 'used';
+        const unitW = Number(canonical.unitWeight) || getUnitWeight(canonical.rebarType, 2.47);
+
+        await this.updateRebarOffcut(canonical.id, {
+          sourceLabel: isRecycled ? canonical.sourceLabel : (srcItem.label || canonical.sourceLabel),
+          group: srcItem.group || canonical.group || '',
+          sourceItemId: srcItem.id,
+          rebarItemId: srcItem.id,
+          originalQuantity: expectedOrig,
+          usedQuantity: totalUsed,
+          quantity: nextQty,
+          usages: mergedUsages,
+          weightKg: Number(((Number(canonical.length) || 0) * nextQty * unitW).toFixed(2)),
+          status: nextStatus,
+          usedFor: mergedUsages.length > 0
+            ? mergedUsages.map(u => `${u.itemLabel} (${u.usedQty} ท่อน)`).join(', ')
+            : (canonical.usedFor || ''),
+          usedAt: nextQty > 0 ? null : (canonical.usedAt || new Date().toISOString())
+        });
+
+        for (const dup of duplicates) {
+          await this.remapAndDeleteDuplicateOffcut(dup.id, canonical.id);
+        }
+        anyDeduped = true;
+      }
+
+      if (anyDeduped) {
+        offcuts = database
+          ? await database.collection('rebar_offcuts').find({}).sort({ createdAt: -1 }).toArray()
+          : readLocalJson('rebar_offcuts', DEFAULT_REBAR_OFFCUTS);
+      }
+
+      // PASS 2: ตรวจความสอดคล้องของแต่ละรายการเดี่ยว (แก้ยอดค้างเป็น 0 หรือไม่ตรงยอดต้นทาง)
       let localMutated = false;
       for (let i = 0; i < offcuts.length; i++) {
         const off = offcuts[i];
         const srcItem = itemById.get(off.rebarItemId) || itemById.get(off.sourceItemId);
-        if (!srcItem || srcItem.isReusedOffcut) continue;
+        const isRecycled = String(off.sourceLabel || '').startsWith('เศษตัดต่อจาก');
+        if (!srcItem || isRecycled) continue;
 
-        let expectedQty = 0;
-        if (Array.isArray(srcItem.offcutPiecesList) && srcItem.offcutPiecesList.length > 0) {
-          const matchedPiece = srcItem.offcutPiecesList.find(p => Math.abs(Number(p.length) - Number(off.length)) < 0.02);
-          expectedQty = matchedPiece ? Number(matchedPiece.quantity) : Number(srcItem.offcutQuantity || 0);
-        } else {
-          expectedQty = Number(srcItem.offcutQuantity || 0);
-        }
+        const expectedQty = getExpectedQtyFromItem(srcItem, off.length, false);
         if (expectedQty <= 0) continue;
 
-        const liveConsumedBars = consumersByOffcutId.get(off.id) || 0;
+        const liveMap = liveUsageMapByOffcutId.get(off.id);
+        const liveUsages = liveMap ? Array.from(liveMap.values()) : [];
+        const liveConsumedBars = liveUsages.reduce((s, u) => s + (Number(u.usedQty) || 0), 0);
         const curQty = Number(off.quantity ?? 0);
-        const hasNoUsages = (!Array.isArray(off.usages) || off.usages.length === 0) && liveConsumedBars === 0;
+        const expectedNextQty = Math.max(0, expectedQty - liveConsumedBars);
+        const expectedStatus = expectedNextQty > 0 ? 'available' : 'used';
+        const storedUsages = Array.isArray(off.usages) ? off.usages : [];
+        const hasDeadUsages = storedUsages.some(u => u?.itemId && !itemById.has(u.itemId));
+        const hasNoUsages = storedUsages.length === 0 && liveConsumedBars === 0;
         const isBrokenAvailableZero = off.status === 'available' && curQty <= 0;
         const isStaleQtyMismatch = off.status === 'available' && hasNoUsages && !off.usedFor && curQty !== expectedQty;
+        const isConsumedMismatch = liveConsumedBars > 0 && (
+          curQty !== expectedNextQty ||
+          Number(off.originalQuantity) !== expectedQty ||
+          Number(off.usedQuantity || 0) !== liveConsumedBars ||
+          storedUsages.length !== liveUsages.length ||
+          off.status !== expectedStatus
+        );
 
-        if (isBrokenAvailableZero || isStaleQtyMismatch || !off.originalQuantity || !off.sourceItemId) {
-          const nextQty = (isBrokenAvailableZero || isStaleQtyMismatch)
-            ? Math.max(0, expectedQty - liveConsumedBars)
-            : curQty;
+        if (isBrokenAvailableZero || isStaleQtyMismatch || isConsumedMismatch || hasDeadUsages || !off.originalQuantity || !off.sourceItemId) {
+          const shouldRecomputeStock = isBrokenAvailableZero || isStaleQtyMismatch || isConsumedMismatch || hasDeadUsages;
+          const nextQty = shouldRecomputeStock ? expectedNextQty : curQty;
+          const nextStatus = shouldRecomputeStock ? expectedStatus : off.status;
           const unitW = Number(off.unitWeight) || getUnitWeight(off.rebarType, 2.47);
           const patch = {
             originalQuantity: expectedQty,
             sourceItemId: srcItem.id,
             rebarItemId: srcItem.id,
             quantity: nextQty,
+            ...(shouldRecomputeStock
+              ? {
+                  usedQuantity: liveConsumedBars,
+                  usages: liveUsages,
+                  usedFor: liveUsages.length > 0
+                    ? liveUsages.map(u => `${u.itemLabel} (${u.usedQty} ท่อน)`).join(', ')
+                    : (liveConsumedBars === 0 && hasDeadUsages ? '' : (off.usedFor || ''))
+                }
+              : {}),
             weightKg: Number(((Number(off.length) || 0) * nextQty * unitW).toFixed(2)),
-            status: (isBrokenAvailableZero || isStaleQtyMismatch) ? (nextQty > 0 ? 'available' : 'used') : off.status
+            status: nextStatus,
+            ...(shouldRecomputeStock ? { usedAt: nextQty > 0 ? null : (off.usedAt || new Date().toISOString()) } : {})
           };
           offcuts[i] = { ...off, ...patch };
           if (database) {
