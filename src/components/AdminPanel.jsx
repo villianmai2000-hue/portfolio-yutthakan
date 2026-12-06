@@ -2820,8 +2820,10 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                                   if (consumer.id === item.id) return;
                                   if (Array.isArray(consumer.offcutAllocations) && consumer.offcutAllocations.length > 0) {
                                     const matchedAllocs = consumer.offcutAllocations.filter(a =>
-                                      (a.offcutId && linkedOffcutIdSet.has(a.offcutId)) ||
-                                      (a.sourceItemId && a.sourceItemId === item.id)
+                                      Number(a.barsConsumed) > 0 && (
+                                        (a.offcutId && linkedOffcutIdSet.has(a.offcutId)) ||
+                                        (a.sourceItemId && a.sourceItemId === item.id)
+                                      )
                                     );
                                     if (matchedAllocs.length > 0) {
                                       const usedFromRow = matchedAllocs.reduce((s, a) => s + (Number(a.barsConsumed) || 0), 0);

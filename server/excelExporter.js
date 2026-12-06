@@ -641,8 +641,10 @@ export async function buildBbsWorkbookBuffer(allItems, allOffcuts = [], options 
       if (c.id === item.id) return;
       if (Array.isArray(c.offcutAllocations) && c.offcutAllocations.length > 0) {
         const matched = c.offcutAllocations.filter(a =>
-          (a.offcutId && linkedOffcutIdSet.has(a.offcutId)) ||
-          (a.sourceItemId && a.sourceItemId === item.id)
+          Number(a.barsConsumed) > 0 && (
+            (a.offcutId && linkedOffcutIdSet.has(a.offcutId)) ||
+            (a.sourceItemId && a.sourceItemId === item.id)
+          )
         );
         if (matched.length > 0) {
           const usedBars = matched.reduce((s, a) => s + (Number(a.barsConsumed) || 0), 0);
