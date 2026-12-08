@@ -18,7 +18,9 @@ import {
   BOX_STANDARDS, C_CHANNEL_STANDARDS, ROUND_PIPE_STANDARDS,
   PVC_85_STANDARDS, PVC_135_STANDARDS, PVC_FITTING_TYPES, PVC_PIPE_SIZES,
   UNIT_WEIGHT_LOOKUP, getUnitWeight, CONCRETE_STRENGTHS,
-  WALL_BRICK_TYPES, WALL_PLASTER_TYPES, WALL_PAINT_TYPES, calculateWallFinishTakeoff
+  WALL_BRICK_TYPES, WALL_PLASTER_TYPES, WALL_PAINT_TYPES, calculateWallFinishTakeoff,
+  CEILING_TYPES, calculateCeilingTakeoff,
+  AREA_WORK_TYPES, calculateAreaSqmTakeoff, sumOpeningItemsArea
 } from '../utils/steelStandards.js';
 
 // ตารางมาตรฐานเหล็กโครงสร้างรูปพรรณรีดร้อน H-BEAMS (มอก. 1227-2558 / TIS STANDARD)
@@ -382,12 +384,14 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
   const [rebarForm, setRebarForm] = useState({
     group: 'งานโครงสร้างทั่วไป',
     label: '',
-    materialCategory: 'rebar', // 'rebar', 'concrete', 'beam', 'plate', 'box_c_pipe', 'pvc', 'wall_finish'
+    materialCategory: 'rebar', // 'rebar', 'concrete', 'beam', 'plate', 'box_c_pipe', 'pvc', 'wall_finish', 'ceiling', 'area_sqm'
     concreteWidth: 0.50,
     concreteLength: 4.00,
     concreteDepth: 0.50,
     concreteStrength: '240 ksc',
     concreteWastePercent: 5.0,
+    // รายการหักช่องเปิดประตู/หน้าต่างแบบ กว้าง x สูง x จำนวน (ใช้ร่วมกันได้ทั้ง ผนัง/ฝ้า/ตร.ม.)
+    openingItems: [],
     // งานผนังก่ออิฐ - งานฉาบปูน - งานทาสี (wall_finish)
     wallLength: 4.0,
     wallHeight: 3.0,
@@ -406,6 +410,20 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
     primerCoats: 1,
     topCoats: 2,
     paintWastePercent: 5,
+    // งานฝ้าเพดาน (ceiling)
+    ceilingWidth: 4.0,
+    ceilingLength: 4.0,
+    ceilingType: 'gypsum_9mm_smooth',
+    ceilingWastePercent: 5,
+    includeCeilingPaint: true,
+    ceilingPrimerCoats: 1,
+    ceilingPaintCoats: 2,
+    // งานคิดเป็นตารางเมตร (area_sqm)
+    areaWorkType: 'wall_sqm',
+    areaWidth: 4.0,
+    areaHeight: 3.0,
+    areaSides: 1,
+    areaWastePercent: 0,
     rebarType: 'DB20',
     standardLength: 12,
     cutLength: 6.0,
@@ -539,25 +557,452 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
   const [groupByBase, setGroupByBase] = useState('all'); // 'all', 'foundation', 'column', etc.
   const [offcutFilterType, setOffcutFilterType] = useState(''); // e.g., 'DB20'
 
-  // รายชื่อกลุ่ม/หมวดทั้งหมดที่มีในระบบ
+  // รายการที่แสดงตรงตามหมวดที่กำลังคลิกดู (ข้อ 3: ดูฝ้าก็เห็นฝ้า ดูตร.ม.ก็เห็นตร.ม. ไม่ปนรายการเหล็ก!)
+  const activeTabItems = React.useMemo(() => {
+    if (summaryTabFilter === 'all') return rebarItems;
+    return rebarItems.filter(it => (it.materialCategory || 'rebar') === summaryTabFilter);
+  }, [rebarItems, summaryTabFilter]);
+
+  // รายชื่อกลุ่ม/หมวดทั้งหมดที่มีในหมวดที่กำลังเปิดดู
   const availableRebarGroups = React.useMemo(() => {
     const groups = new Set();
-    rebarItems.forEach(item => {
+    activeTabItems.forEach(item => {
       const g = (item.group || item.category || '').trim();
       if (g) groups.add(g);
     });
     return Array.from(groups);
-  }, [rebarItems]);
+  }, [activeTabItems]);
 
-  // รายชื่อขนาดเหล็กทั้งหมดที่มีในระบบ
+  // รายชื่อขนาดเหล็ก/ชนิดวัสดุในหมวดที่กำลังเปิดดู
   const availableRebarSizes = React.useMemo(() => {
     const sizes = new Set();
-    rebarItems.forEach(item => {
+    activeTabItems.forEach(item => {
       const s = (item.rebarType || item.barType || '').toUpperCase().trim();
       if (s) sizes.add(s);
     });
     return Array.from(sizes).sort((a, b) => getRebarSortRank(a) - getRebarSortRank(b));
-  }, [rebarItems]);
+  }, [activeTabItems]);
+
+  // Helper แยกรหัสเบอร์ NO แบบแม่นยำ (แยก NO.9 ออกจาก NO.99 ได้ 100%)
+  const extractNoCode = (groupText = '') => {
+    const m = String(groupText || '').match(/(?:^|\s)(NO\.?\s*[A-Za-z0-9_-]+)\s*$/i);
+    if (!m) return '';
+    return m[1].replace(/^NO\.?\s*/i, 'NO.').toUpperCase();
+  };
+
+  const CATEGORY_DISPLAY_NAMES = {
+    all: 'ทุกหมวดวัสดุ',
+    rebar: 'เหล็กเส้น',
+    concrete: 'ปูนคอนกรีต',
+    wall_finish: 'ผนังก่อ-ฉาบ-ทาสี',
+    ceiling: 'ฝ้าเพดาน',
+    area_sqm: 'คิดเป็นตารางเมตร',
+    beam: 'เหล็กบีม',
+    plate: 'เหล็กเพลท',
+    box_c_pipe: 'เหล็กรูปพรรณ',
+    pvc: 'ท่อ PVC'
+  };
+
+  const getDefaultGroupForCategory = (cat) => {
+    const firstExisting = rebarItems.find(it => (it.materialCategory || 'rebar') === cat);
+    if (firstExisting?.group || firstExisting?.category) {
+      return (firstExisting.group || firstExisting.category).trim();
+    }
+    if (cat === 'ceiling') return 'งานฝ้าเพดาน NO.8';
+    if (cat === 'wall_finish') return 'งานผนังก่อ-ฉาบ-ทาสี NO.7';
+    if (cat === 'area_sqm') return 'งานคิดเป็นตารางเมตร NO.9';
+    if (cat === 'concrete') return 'งานคอนกรีต NO.1';
+    if (cat === 'pvc') return 'งานสุขาภิบาล/ท่อ NO.6';
+    if (cat === 'beam' || cat === 'plate' || cat === 'box_c_pipe') return 'งานโครงสร้างเหล็ก NO.5';
+    return 'งานเสา NO.2';
+  };
+
+  // แผนที่เบอร์ NO -> ชื่อหมวดเต็ม แยกอิสระตาม materialCategory ที่กำลังเลือกในฟอร์ม (ข้อ 4!)
+  const activeFormCategory = rebarForm.materialCategory || 'rebar';
+  const categoryNoGroupMap = React.useMemo(() => {
+    const map = new Map();
+    rebarItems.forEach((it) => {
+      if ((it.materialCategory || 'rebar') !== activeFormCategory) return;
+      const g = (it.group || it.category || '').trim();
+      const code = extractNoCode(g);
+      if (code && !map.has(code)) {
+        map.set(code, g);
+      }
+    });
+    return map;
+  }, [rebarItems, activeFormCategory]);
+
+  const applyNoCodeToFormGroup = (rawInput) => {
+    const trimmed = String(rawInput || '').trim();
+    const curGroup = rebarForm.group || '';
+    const m = curGroup.match(/(?:^|\s)NO\.?\s*[A-Za-z0-9_-]*\s*$/i);
+    const base = m ? curGroup.slice(0, m.index).trim() : curGroup.trim();
+    if (!trimmed) {
+      setRebarForm({ ...rebarForm, group: base });
+      return;
+    }
+    const formatted = /^NO\.?/i.test(trimmed)
+      ? trimmed.replace(/^NO\.?\s*/i, 'NO.').toUpperCase()
+      : `NO.${trimmed.toUpperCase()}`;
+    const matchedInCategory = categoryNoGroupMap.get(formatted);
+    if (matchedInCategory) {
+      setRebarForm({ ...rebarForm, group: matchedInCategory });
+    } else {
+      setRebarForm({ ...rebarForm, group: base ? `${base} ${formatted}` : formatted });
+    }
+  };
+
+  const buildDefaultFormForCategory = (cat = 'rebar') => {
+    const targetCat = cat === 'all' ? 'rebar' : cat;
+    let defaultType = 'DB20';
+    let defaultStdLen = 12;
+    let defaultSub = 'H-Beam';
+    if (targetCat === 'concrete') {
+      defaultType = '240 ksc';
+      defaultStdLen = 0;
+    } else if (targetCat === 'wall_finish') {
+      defaultType = 'อิฐมวลเบา 7.5 ซม. + ฉาบ2ด้าน + สี2ด้าน';
+      defaultStdLen = 0;
+    } else if (targetCat === 'ceiling') {
+      defaultType = 'ฝ้าฉาบเรียบ 9มม. + ทาสี';
+      defaultStdLen = 0;
+    } else if (targetCat === 'area_sqm') {
+      defaultType = 'ผนัง (ตร.ม.)';
+      defaultStdLen = 0;
+    } else if (targetCat === 'beam') {
+      defaultType = 'H 100x50x5x7 mm.';
+      defaultStdLen = 6;
+      defaultSub = 'H-Beam';
+    } else if (targetCat === 'plate') {
+      defaultType = 'เพลท 300x300x6mm';
+      defaultStdLen = 0;
+    } else if (targetCat === 'box_c_pipe') {
+      const firstShs = BOX_STANDARDS.find(b => b.subType === 'SHS') || BOX_STANDARDS[0];
+      defaultType = firstShs?.label || firstShs?.size || 'SHS 50x50x2.3 mm.';
+      defaultStdLen = 6;
+      defaultSub = 'SHS';
+    } else if (targetCat === 'pvc') {
+      const defPvc = PVC_85_STANDARDS[5] || PVC_85_STANDARDS[0];
+      defaultType = defPvc?.label || defPvc?.size || 'ท่อPVC 2" (OD 60mm. หนา 2.9mm.) คลาส 8.5';
+      defaultStdLen = 4;
+      defaultSub = 'pipe_85';
+    }
+    return {
+      group: getDefaultGroupForCategory(targetCat),
+      label: '',
+      materialCategory: targetCat,
+      rebarType: defaultType,
+      standardLength: defaultStdLen,
+      cutLength: 6.0,
+      quantity: 1,
+      usedFor: '',
+      note: '',
+      isReusedOffcut: false,
+      reusedOffcutId: '',
+      reusedOffcutIds: [],
+      useCustomPiecesPerBar: false,
+      customPiecesPerBar: 1,
+      enableComboCut: false,
+      comboGroup: '',
+      comboLabel: '',
+      comboCutLength: 0,
+      comboNote: '',
+      subCategory: defaultSub,
+      customType: false,
+      customSize: '',
+      customWeight: '',
+      plateWidth: 300,
+      plateLength: 300,
+      plateThickness: 6,
+      plateWeightKg: 4.24,
+      jboltSize: 'DB16',
+      jboltLength: 0.40,
+      jboltQtyPerPlate: 4,
+      nutQtyPerPlate: 4,
+      washerQtyPerPlate: 4,
+      pvcType: 'pipe',
+      fittingName: 'ข้อต่อตรง',
+      fittingSize: '2"',
+      concreteWidth: 0.50,
+      concreteLength: 4.00,
+      concreteDepth: 0.50,
+      concreteStrength: '240 ksc',
+      concreteWastePercent: 5.0,
+      openingItems: [],
+      wallLength: 4.0,
+      wallHeight: 3.0,
+      openingAreaSqm: 0,
+      includeBrick: true,
+      brickType: 'aac_7_5',
+      brickWastePercent: 5,
+      includePlaster: true,
+      plasterType: 'plaster_aac',
+      plasterSides: 2,
+      plasterThicknessCm: 1.0,
+      plasterWastePercent: 5,
+      includePaint: true,
+      paintType: 'acrylic_interior',
+      paintSides: 2,
+      primerCoats: 1,
+      topCoats: 2,
+      paintWastePercent: 5,
+      ceilingWidth: 4.0,
+      ceilingLength: 4.0,
+      ceilingType: 'gypsum_9mm_smooth',
+      ceilingWastePercent: 5,
+      includeCeilingPaint: true,
+      ceilingPrimerCoats: 1,
+      ceilingPaintCoats: 2,
+      areaWorkType: 'wall_sqm',
+      areaWidth: 4.0,
+      areaHeight: 3.0,
+      areaSides: 1,
+      areaWastePercent: 0
+    };
+  };
+
+  const openEditRebarItem = (item) => {
+    const groupName = item.group || item.category || 'งานโครงสร้างทั่วไป';
+    const label = item.label || item.member || 'ชิ้นส่วน';
+    const barType = item.rebarType || item.barType || 'DB20';
+    const stdLen = item.standardLength || 12;
+    const cutLen = item.cutLength || 0;
+    const savedOpenings = Array.isArray(item.openingItems) ? item.openingItems : [];
+    setEditingRebarItem(item);
+    setRebarForm({
+      ...buildDefaultFormForCategory(item.materialCategory || 'rebar'),
+      group: groupName,
+      label,
+      materialCategory: item.materialCategory || 'rebar',
+      rebarType: barType,
+      standardLength: stdLen,
+      cutLength: cutLen,
+      quantity: item.quantity || 1,
+      usedFor: item.usedFor || '',
+      note: item.note || '',
+      isReusedOffcut: Boolean(item.isReusedOffcut),
+      reusedOffcutId: item.reusedOffcutId || item.offcutAllocations?.[0]?.offcutId || '',
+      reusedOffcutIds: Array.from(new Set([
+        ...(Array.isArray(item.offcutAllocations) ? item.offcutAllocations.map(a => a.offcutId) : []),
+        ...(Array.isArray(item.reusedOffcutIds) ? item.reusedOffcutIds : []),
+        ...(item.reusedOffcutId ? [item.reusedOffcutId] : [])
+      ].filter(Boolean))),
+      useCustomPiecesPerBar: Boolean(item.useCustomPiecesPerBar),
+      customPiecesPerBar: Number(item.customPiecesPerBar) || Number(item.piecesPerBar) || Number(item.piecesPerStandardBar) || 1,
+      subCategory: item.subCategory || 'H-Beam',
+      customType: Boolean(item.customType),
+      customSize: item.customSize || '',
+      customWeight: item.customWeight || '',
+      plateWidth: item.plateWidth || 300,
+      plateLength: item.plateLength || 300,
+      plateThickness: item.plateThickness || 6,
+      plateWeightKg: item.plateWeightKg || 4.24,
+      jboltSize: item.jboltSize || 'DB16',
+      jboltLength: item.jboltLength || 0.40,
+      jboltQtyPerPlate: item.jboltQtyPerPlate || 4,
+      nutQtyPerPlate: item.nutQtyPerPlate || 4,
+      washerQtyPerPlate: item.washerQtyPerPlate || 4,
+      pvcType: item.pvcType || 'pipe',
+      fittingName: item.fittingName || 'ข้อต่อตรง',
+      fittingSize: item.fittingSize || '2"',
+      concreteWidth: item.concreteWidth || 0.50,
+      concreteLength: item.concreteLength || 4.00,
+      concreteDepth: item.concreteDepth || item.concreteHeight || 0.50,
+      concreteStrength: item.concreteStrength || '240 ksc',
+      concreteWastePercent: item.concreteWastePercent !== undefined ? item.concreteWastePercent : (item.wastePercent !== undefined ? item.wastePercent : 5.0),
+      openingItems: savedOpenings,
+      openingAreaSqm: item.openingAreaSqm || 0,
+      wallLength: item.wallLength || 4.0,
+      wallHeight: item.wallHeight || 3.0,
+      includeBrick: item.includeBrick !== undefined ? Boolean(item.includeBrick) : true,
+      brickType: item.brickType || 'aac_7_5',
+      brickWastePercent: item.brickWastePercent !== undefined ? item.brickWastePercent : 5,
+      includePlaster: item.includePlaster !== undefined ? Boolean(item.includePlaster) : true,
+      plasterType: item.plasterType || 'plaster_aac',
+      plasterSides: item.plasterSides || 2,
+      plasterThicknessCm: item.plasterThicknessCm || 1.0,
+      plasterWastePercent: item.plasterWastePercent !== undefined ? item.plasterWastePercent : 5,
+      includePaint: item.includePaint !== undefined ? Boolean(item.includePaint) : true,
+      paintType: item.paintType || 'acrylic_interior',
+      paintSides: item.paintSides || 2,
+      primerCoats: item.primerCoats !== undefined ? item.primerCoats : 1,
+      topCoats: item.topCoats !== undefined ? item.topCoats : 2,
+      paintWastePercent: item.paintWastePercent !== undefined ? item.paintWastePercent : 5,
+      ceilingWidth: item.ceilingWidth || 4.0,
+      ceilingLength: item.ceilingLength || 4.0,
+      ceilingType: item.ceilingType || 'gypsum_9mm_smooth',
+      ceilingWastePercent: item.ceilingWastePercent !== undefined ? item.ceilingWastePercent : 5,
+      includeCeilingPaint: item.includeCeilingPaint !== undefined ? Boolean(item.includeCeilingPaint) : true,
+      ceilingPrimerCoats: item.ceilingPrimerCoats !== undefined ? item.ceilingPrimerCoats : 1,
+      ceilingPaintCoats: item.ceilingPaintCoats !== undefined ? item.ceilingPaintCoats : 2,
+      areaWorkType: item.areaWorkType || 'wall_sqm',
+      areaWidth: item.areaWidth || 4.0,
+      areaHeight: item.areaHeight || 3.0,
+      areaSides: item.areaSides || 1,
+      areaWastePercent: item.areaWastePercent !== undefined ? item.areaWastePercent : 0
+    });
+    setIsRebarEditorOpen(true);
+  };
+
+  // ตารางกรอกช่องเปิด ประตู-หน้าต่าง หักออก กว้าง × สูง × จำนวน (ใช้ร่วมกันใน ผนัง / ฝ้า / ตร.ม.)
+  const handleUpdateOpeningItems = (nextList) => {
+    const totalArea = sumOpeningItemsArea(nextList, 0);
+    setRebarForm(prev => ({
+      ...prev,
+      openingItems: nextList,
+      openingAreaSqm: totalArea
+    }));
+  };
+
+  const renderOpeningsEditor = (titleText = '🚪 รายการหักช่องเปิดประตู / หน้าต่าง (กว้าง × สูง × จำนวน)') => {
+    const list = Array.isArray(rebarForm.openingItems) ? rebarForm.openingItems : [];
+    const totalDeduct = sumOpeningItemsArea(list, rebarForm.openingAreaSqm);
+    const addOpeningRow = (kind, label, width, height) => {
+      const nextIdx = list.length + 1;
+      handleUpdateOpeningItems([
+        ...list,
+        { id: `op-${Date.now()}-${nextIdx}`, kind, label, width, height, qty: 1 }
+      ]);
+    };
+    const updateRow = (idx, field, val) => {
+      const next = list.map((row, i) => i === idx ? { ...row, [field]: val } : row);
+      handleUpdateOpeningItems(next);
+    };
+    const removeRow = (idx) => {
+      const next = list.filter((_, i) => i !== idx);
+      handleUpdateOpeningItems(next);
+    };
+    return (
+      <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-800/70 space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-[11px] font-bold text-rose-800 dark:text-rose-300">{titleText}</span>
+          <span className="text-[11px] font-extrabold text-rose-600 dark:text-rose-400">
+            หักออกรวม: -{totalDeduct.toFixed(2)} ตร.ม.
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+          <button
+            type="button"
+            onClick={() => addOpeningRow('door', `ประตู D${list.filter(x => x.kind === 'door').length + 1}`, 0.80, 2.00)}
+            className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 font-bold"
+          >
+            + ประตู 0.8×2.0
+          </button>
+          <button
+            type="button"
+            onClick={() => addOpeningRow('door', `ประตู D${list.filter(x => x.kind === 'door').length + 1}`, 0.90, 2.00)}
+            className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 font-bold"
+          >
+            + ประตู 0.9×2.0
+          </button>
+          <button
+            type="button"
+            onClick={() => addOpeningRow('window', `หน้าต่าง W${list.filter(x => x.kind === 'window').length + 1}`, 1.20, 1.10)}
+            className="px-2 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300 font-bold"
+          >
+            + หน้าต่าง 1.2×1.1
+          </button>
+          <button
+            type="button"
+            onClick={() => addOpeningRow('window', `หน้าต่าง W${list.filter(x => x.kind === 'window').length + 1}`, 1.50, 1.20)}
+            className="px-2 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 dark:bg-sky-950/60 border border-sky-200 dark:border-sky-800 text-sky-700 dark:text-sky-300 font-bold"
+          >
+            + หน้าต่าง 1.5×1.2
+          </button>
+          <button
+            type="button"
+            onClick={() => addOpeningRow('opening', `ช่องเปิด #${list.length + 1}`, 1.00, 1.00)}
+            className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-bold"
+          >
+            + ช่องเปิดกำหนดเอง
+          </button>
+          {list.length > 0 && (
+            <button
+              type="button"
+              onClick={() => handleUpdateOpeningItems([])}
+              className="px-2 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold ml-auto"
+            >
+              ล้างทั้งหมด
+            </button>
+          )}
+        </div>
+
+        {list.length > 0 ? (
+          <div className="space-y-1.5 pt-1">
+            <div className="grid grid-cols-12 gap-1.5 text-[10px] font-bold text-slate-500 px-1">
+              <div className="col-span-4">ชื่อประตู / หน้าต่าง</div>
+              <div className="col-span-2 text-center">กว้าง (ม.)</div>
+              <div className="col-span-2 text-center">สูง (ม.)</div>
+              <div className="col-span-2 text-center">จำนวน</div>
+              <div className="col-span-2 text-right">หัก (ตร.ม.)</div>
+            </div>
+            {list.map((op, idx) => {
+              const rowArea = Number(((Number(op.width) || 0) * (Number(op.height) || 0) * (parseInt(op.qty) || 0)).toFixed(2));
+              return (
+                <div key={op.id || idx} className="grid grid-cols-12 gap-1.5 items-center bg-slate-50 dark:bg-slate-800/60 p-1.5 rounded-lg border border-slate-200 dark:border-slate-700">
+                  <input
+                    type="text"
+                    value={op.label || ''}
+                    onChange={(e) => updateRow(idx, 'label', e.target.value)}
+                    placeholder="ประตู/หน้าต่าง"
+                    className="col-span-4 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-semibold"
+                  />
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={op.width ?? ''}
+                    onChange={(e) => updateRow(idx, 'width', Number(e.target.value))}
+                    className="col-span-2 px-1.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-bold text-center"
+                  />
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={op.height ?? ''}
+                    onChange={(e) => updateRow(idx, 'height', Number(e.target.value))}
+                    className="col-span-2 px-1.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-bold text-center"
+                  />
+                  <input
+                    type="number"
+                    min="1"
+                    value={op.qty ?? 1}
+                    onChange={(e) => updateRow(idx, 'qty', Math.max(0, parseInt(e.target.value) || 0))}
+                    className="col-span-2 px-1.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-bold text-center"
+                  />
+                  <div className="col-span-2 flex items-center justify-end gap-1">
+                    <span className="text-[11px] font-extrabold text-rose-600 dark:text-rose-400">-{rowArea}</span>
+                    <button
+                      type="button"
+                      onClick={() => removeRow(idx)}
+                      className="p-0.5 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950"
+                      title="ลบช่องเปิดนี้"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="flex items-center justify-between gap-2 text-[10px] text-slate-400 pt-0.5">
+            <span>ยังไม่ได้เพิ่มประตู/หน้าต่างหักออก (กดปุ่มด้านบนเพื่อเพิ่มเป็น กว้าง × สูง × จำนวน หรือใส่พื้นที่รวมเองได้)</span>
+            <input
+              type="number"
+              step="0.01"
+              min="0"
+              value={rebarForm.openingAreaSqm ?? 0}
+              onChange={(e) => setRebarForm({ ...rebarForm, openingAreaSqm: Math.max(0, Number(e.target.value)) })}
+              className="w-20 px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-bold text-center text-rose-600 shrink-0"
+              title="กรอกพื้นที่หักออกรวมโดยตรง (ตร.ม.)"
+            />
+          </div>
+        )}
+      </div>
+    );
+  };
 
   // ฟังก์ชันคำนวณสรุปการสั่งเหล็กมาตรฐานแยกขนาด 6m / 10m / 12m และน้ำหนัก (ข้อกำหนด 9, 10, 11, 12)
   const calculateRebarSizeBreakdown = React.useCallback((items) => {
@@ -867,6 +1312,93 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
       }
     });
 
+    // 8. งานฝ้าเพดาน (Ceiling)
+    const ceilingList = rebarItems.filter(it => it.materialCategory === 'ceiling');
+    const ceilingMap = {};
+    const ceilingGrand = {
+      itemCount: ceilingList.length,
+      netAreaSqm: 0,
+      totalAreaWithWaste: 0,
+      boardQty: 0,
+      frameBars: 0,
+      wallAngleBars: 0,
+      screwQty: 0,
+      compoundKg: 0,
+      paintGallons: 0,
+      paintBuckets: 0
+    };
+    ceilingList.forEach(it => {
+      const cf = calculateCeilingTakeoff(it);
+      if (!ceilingMap[cf.ceilingType]) {
+        ceilingMap[cf.ceilingType] = {
+          type: cf.ceilingType,
+          label: cf.ceilingLabel,
+          shortLabel: cf.ceilingShortLabel,
+          boardUnit: cf.boardUnit,
+          frameLabel: cf.frameLabel,
+          wallAngleLabel: cf.wallAngleLabel,
+          netAreaSqm: 0,
+          boardQty: 0,
+          frameBars: 0,
+          wallAngleBars: 0,
+          screwQty: 0,
+          compoundKg: 0,
+          paintGallons: 0
+        };
+      }
+      ceilingMap[cf.ceilingType].netAreaSqm = Number((ceilingMap[cf.ceilingType].netAreaSqm + cf.netCeilingAreaSqm).toFixed(2));
+      ceilingMap[cf.ceilingType].boardQty += cf.boardQty;
+      ceilingMap[cf.ceilingType].frameBars += cf.frameBars;
+      ceilingMap[cf.ceilingType].wallAngleBars += cf.wallAngleBars;
+      ceilingMap[cf.ceilingType].screwQty += cf.screwQty;
+      ceilingMap[cf.ceilingType].compoundKg = Number((ceilingMap[cf.ceilingType].compoundKg + cf.compoundKg).toFixed(2));
+      ceilingMap[cf.ceilingType].paintGallons = Number((ceilingMap[cf.ceilingType].paintGallons + (cf.includeCeilingPaint ? cf.ceilingTotalPaintGallons : 0)).toFixed(2));
+      ceilingGrand.netAreaSqm = Number((ceilingGrand.netAreaSqm + cf.netCeilingAreaSqm).toFixed(2));
+      ceilingGrand.totalAreaWithWaste = Number((ceilingGrand.totalAreaWithWaste + cf.totalCeilingAreaWithWaste).toFixed(2));
+      ceilingGrand.boardQty += cf.boardQty;
+      ceilingGrand.frameBars += cf.frameBars;
+      ceilingGrand.wallAngleBars += cf.wallAngleBars;
+      ceilingGrand.screwQty += cf.screwQty;
+      ceilingGrand.compoundKg = Number((ceilingGrand.compoundKg + cf.compoundKg).toFixed(2));
+      ceilingGrand.paintGallons = Number((ceilingGrand.paintGallons + (cf.includeCeilingPaint ? cf.ceilingTotalPaintGallons : 0)).toFixed(2));
+      ceilingGrand.paintBuckets = Number((ceilingGrand.paintGallons / 5).toFixed(2));
+    });
+
+    // 9. งานคิดเป็นตารางเมตร (Area Sqm)
+    const areaList = rebarItems.filter(it => it.materialCategory === 'area_sqm');
+    const areaMap = {};
+    const areaGrand = {
+      itemCount: areaList.length,
+      grossAreaSqm: 0,
+      deductAreaSqm: 0,
+      netAreaSqm: 0,
+      totalAreaSqm: 0
+    };
+    areaList.forEach(it => {
+      const af = calculateAreaSqmTakeoff(it);
+      if (!areaMap[af.areaWorkType]) {
+        areaMap[af.areaWorkType] = {
+          type: af.areaWorkType,
+          label: af.areaWorkLabel,
+          shortLabel: af.areaWorkShortLabel,
+          count: 0,
+          grossAreaSqm: 0,
+          deductAreaSqm: 0,
+          netAreaSqm: 0,
+          totalAreaSqm: 0
+        };
+      }
+      areaMap[af.areaWorkType].count += 1;
+      areaMap[af.areaWorkType].grossAreaSqm = Number((areaMap[af.areaWorkType].grossAreaSqm + af.grossAreaSqm).toFixed(2));
+      areaMap[af.areaWorkType].deductAreaSqm = Number((areaMap[af.areaWorkType].deductAreaSqm + af.totalDeductAreaSqm).toFixed(2));
+      areaMap[af.areaWorkType].netAreaSqm = Number((areaMap[af.areaWorkType].netAreaSqm + af.netAreaSqm).toFixed(2));
+      areaMap[af.areaWorkType].totalAreaSqm = Number((areaMap[af.areaWorkType].totalAreaSqm + af.totalAreaSqm).toFixed(2));
+      areaGrand.grossAreaSqm = Number((areaGrand.grossAreaSqm + af.grossAreaSqm).toFixed(2));
+      areaGrand.deductAreaSqm = Number((areaGrand.deductAreaSqm + af.totalDeductAreaSqm).toFixed(2));
+      areaGrand.netAreaSqm = Number((areaGrand.netAreaSqm + af.netAreaSqm).toFixed(2));
+      areaGrand.totalAreaSqm = Number((areaGrand.totalAreaSqm + af.totalAreaSqm).toFixed(2));
+    });
+
     return {
       rebar: rebarSummary,
       concrete: { rows: concreteRows, grand: concreteGrand },
@@ -880,6 +1412,16 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
         plasterRows: Object.values(plasterMap),
         paintRows: Object.values(paintMap),
         grand: wallGrand
+      },
+      ceiling: {
+        items: ceilingList,
+        rows: Object.values(ceilingMap),
+        grand: ceilingGrand
+      },
+      areaSqm: {
+        items: areaList,
+        rows: Object.values(areaMap),
+        grand: areaGrand
       }
     };
   }, [rebarItems, calculateRebarSizeBreakdown]);
@@ -926,6 +1468,46 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
       return {
         isWallFinish: true,
         ...wf,
+        piecesPerBar: 0,
+        standardBarsNeeded: 0,
+        offcutPerBar: 0,
+        offcutQuantity: 0,
+        totalCutLength: 0,
+        totalStandardLength: 0,
+        totalScrapLength: 0,
+        scrapPercent: 0,
+        unitWeight: 0,
+        totalWeightKg: 0,
+        totalBarWeightKg: 0
+      };
+    }
+
+    // 0.6 หมวดงานฝ้าเพดาน (Ceiling)
+    if (category === 'ceiling') {
+      const cf = calculateCeilingTakeoff({ ...formExtra, quantity: count });
+      return {
+        isCeiling: true,
+        ...cf,
+        piecesPerBar: 0,
+        standardBarsNeeded: 0,
+        offcutPerBar: 0,
+        offcutQuantity: 0,
+        totalCutLength: 0,
+        totalStandardLength: 0,
+        totalScrapLength: 0,
+        scrapPercent: 0,
+        unitWeight: 0,
+        totalWeightKg: 0,
+        totalBarWeightKg: 0
+      };
+    }
+
+    // 0.7 หมวดงานคิดเป็นตารางเมตร (Area Sqm)
+    if (category === 'area_sqm') {
+      const af = calculateAreaSqmTakeoff({ ...formExtra, quantity: count });
+      return {
+        isAreaSqm: true,
+        ...af,
         piecesPerBar: 0,
         standardBarsNeeded: 0,
         offcutPerBar: 0,
@@ -1207,6 +1789,8 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
     const isPlate = rebarForm.materialCategory === 'plate';
     const isConcrete = rebarForm.materialCategory === 'concrete';
     const isWallFinish = rebarForm.materialCategory === 'wall_finish';
+    const isCeiling = rebarForm.materialCategory === 'ceiling';
+    const isAreaSqm = rebarForm.materialCategory === 'area_sqm';
     const isFitting = rebarForm.materialCategory === 'pvc' && (rebarForm.pvcType === 'fitting' || rebarForm.pvcType === 'valve');
 
     if (isWallFinish) {
@@ -1219,7 +1803,15 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
         return;
       }
     }
-    if (!isPlate && !isConcrete && !isWallFinish && !isFitting && (!rebarForm.cutLength || rebarForm.cutLength <= 0)) {
+    if (isCeiling && (!rebarForm.ceilingWidth || Number(rebarForm.ceilingWidth) <= 0 || !rebarForm.ceilingLength || Number(rebarForm.ceilingLength) <= 0)) {
+      showFeedback('error', 'กรุณาระบุความกว้างและความยาวฝ้าเพดานให้ถูกต้อง');
+      return;
+    }
+    if (isAreaSqm && (!rebarForm.areaWidth || Number(rebarForm.areaWidth) <= 0 || !rebarForm.areaHeight || Number(rebarForm.areaHeight) <= 0)) {
+      showFeedback('error', 'กรุณาระบุความกว้างและความสูง/ยาวพื้นที่ให้ถูกต้อง');
+      return;
+    }
+    if (!isPlate && !isConcrete && !isWallFinish && !isCeiling && !isAreaSqm && !isFitting && (!rebarForm.cutLength || rebarForm.cutLength <= 0)) {
       showFeedback('error', 'กรุณาระบุความยาวที่ตัดใช้ให้ถูกต้อง');
       return;
     }
@@ -1269,60 +1861,7 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
       }
       setIsRebarEditorOpen(false);
       setEditingRebarItem(null);
-      setRebarForm({
-        group: availableRebarGroups[0] || 'งานเสา',
-        label: '',
-        materialCategory: 'rebar',
-        rebarType: 'DB20',
-        standardLength: 12,
-        cutLength: 6.0,
-        quantity: 1,
-        usedFor: '',
-        note: '',
-        isReusedOffcut: false,
-        reusedOffcutId: '',
-        reusedOffcutIds: [],
-        useCustomPiecesPerBar: false,
-        customPiecesPerBar: 1,
-        enableComboCut: false,
-        comboGroup: '',
-        comboLabel: '',
-        comboCutLength: 0,
-        comboNote: '',
-        subCategory: 'H-Beam',
-        customType: false,
-        customSize: '',
-        customWeight: '',
-        plateWidth: 300,
-        plateLength: 300,
-        plateThickness: 6,
-        plateWeightKg: 4.24,
-        jboltSize: 'DB16',
-        jboltLength: 0.40,
-        jboltQtyPerPlate: 4,
-        nutQtyPerPlate: 4,
-        washerQtyPerPlate: 4,
-        pvcType: 'pipe',
-        fittingName: 'ข้อต่อตรง',
-        fittingSize: '2"',
-        wallLength: 4.0,
-        wallHeight: 3.0,
-        openingAreaSqm: 0,
-        includeBrick: true,
-        brickType: 'aac_7_5',
-        brickWastePercent: 5,
-        includePlaster: true,
-        plasterType: 'plaster_aac',
-        plasterSides: 2,
-        plasterThicknessCm: 1.0,
-        plasterWastePercent: 5,
-        includePaint: true,
-        paintType: 'acrylic_interior',
-        paintSides: 2,
-        primerCoats: 1,
-        topCoats: 2,
-        paintWastePercent: 5
-      });
+      setRebarForm(buildDefaultFormForCategory(summaryTabFilter === 'all' ? 'rebar' : summaryTabFilter));
       loadRebarData();
     } catch (err) {
       showFeedback('error', 'บันทึกรายการไม่สำเร็จ: ' + err.message);
@@ -1747,7 +2286,7 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
   // คำนวณ Live Preview สำหรับโหมดตัดผสม 2 ความยาวในเส้นเดียว (1D Combo Nesting)
   const comboPreview = (() => {
     if (!rebarForm.enableComboCut || rebarForm.isReusedOffcut || editingRebarItem) return null;
-    if (rebarForm.materialCategory === 'plate' || rebarForm.materialCategory === 'concrete' || rebarForm.materialCategory === 'wall_finish') return null;
+    if (['plate', 'concrete', 'wall_finish', 'ceiling', 'area_sqm'].includes(rebarForm.materialCategory)) return null;
     if (rebarForm.materialCategory === 'pvc' && rebarForm.subCategory === 'fitting') return null;
     const sLen = Number(rebarForm.standardLength) || 12;
     const cLen = Number(rebarForm.cutLength) || 0;
@@ -2179,65 +2718,15 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                         type="button"
                         onClick={() => {
                           setEditingRebarItem(null);
-                          setRebarForm({
-                            group: availableRebarGroups[0] || 'งานเสา',
-                            label: '',
-                            materialCategory: 'rebar',
-                            rebarType: 'DB20',
-                            standardLength: 12,
-                            cutLength: 6.0,
-                            quantity: 1,
-                            usedFor: '',
-                            note: '',
-                            isReusedOffcut: false,
-                            reusedOffcutId: '',
-                            reusedOffcutIds: [],
-                            useCustomPiecesPerBar: false,
-                            customPiecesPerBar: 1,
-                            enableComboCut: false,
-                            comboGroup: '',
-                            comboLabel: '',
-                            comboCutLength: 0,
-                            comboNote: '',
-                            subCategory: 'H-Beam',
-                            customType: false,
-                            customSize: '',
-                            customWeight: '',
-                            plateWidth: 300,
-                            plateLength: 300,
-                            plateThickness: 6,
-                            plateWeightKg: 4.24,
-                            jboltSize: 'DB16',
-                            jboltLength: 0.40,
-                            jboltQtyPerPlate: 4,
-                            nutQtyPerPlate: 4,
-                            washerQtyPerPlate: 4,
-                            pvcType: 'pipe',
-                            fittingName: 'ข้อต่อตรง',
-                            fittingSize: '2"',
-                            wallLength: 4.0,
-                            wallHeight: 3.0,
-                            openingAreaSqm: 0,
-                            includeBrick: true,
-                            brickType: 'aac_7_5',
-                            brickWastePercent: 5,
-                            includePlaster: true,
-                            plasterType: 'plaster_aac',
-                            plasterSides: 2,
-                            plasterThicknessCm: 1.0,
-                            plasterWastePercent: 5,
-                            includePaint: true,
-                            paintType: 'acrylic_interior',
-                            paintSides: 2,
-                            primerCoats: 1,
-                            topCoats: 2,
-                            paintWastePercent: 5
-                          });
+                          setRebarForm(buildDefaultFormForCategory(summaryTabFilter === 'all' ? 'rebar' : summaryTabFilter));
                           setIsRebarEditorOpen(true);
                         }}
                         className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold rounded-xl flex items-center gap-1.5 shadow-md shadow-emerald-600/20"
                       >
-                        <Plus className="w-4 h-4" /> เพิ่มรายการถอดเหล็ก (BBS)
+                        <Plus className="w-4 h-4" />
+                        {summaryTabFilter === 'all'
+                          ? 'เพิ่มรายการถอดวัสดุ (BBS)'
+                          : `เพิ่มรายการ${CATEGORY_DISPLAY_NAMES[summaryTabFilter] || ''}`}
                       </button>
                       <button
                         type="button"
@@ -2296,7 +2785,7 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                               : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200'
                           }`}
                         >
-                          ทั้งหมด ({rebarItems.length})
+                          ทั้งหมด ({activeTabItems.length})
                         </button>
                         {availableRebarGroups.map(grp => (
                           <button
@@ -2329,6 +2818,7 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                       </div>
                     </div>
 
+                    {!['wall_finish', 'ceiling', 'area_sqm', 'concrete'].includes(summaryTabFilter) && (
                     <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-100 dark:border-slate-800/80">
                       <span className="text-xs font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1">
                         📏 กรองตามขนาดเหล็ก (เรียงเล็กไปใหญ่):
@@ -2359,39 +2849,56 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                         </button>
                       ))}
                     </div>
+                    )}
                   </div>
 
                   {/* ========================================================
-                      งานสรุปแยกแต่ละหมวดหมู่วัสดุ ไม่รวมกัน (ข้อกำหนด 2)
+                      งานสรุปแยกแต่ละหมวดหมู่วัสดุ ไม่รวมกัน (ข้อกำหนด 2 & 3)
                      ======================================================== */}
                   <div className="flex flex-wrap items-center gap-1.5 p-1.5 bg-slate-100 dark:bg-slate-800 rounded-2xl border border-slate-200 dark:border-slate-700">
                     <span className="text-xs font-bold px-2 text-slate-700 dark:text-slate-300">
-                      📑 แยกหมวดสรุปวัสดุ:
+                      📑 เลือกดูหมวดงาน:
                     </span>
                     {[
                       { id: 'all', label: 'ดูทุกหมวดแยกตาราง' },
                       { id: 'rebar', icon: '🔩', label: 'เหล็กเส้น' },
                       { id: 'concrete', icon: '🧱', label: 'ปูนคอนกรีต' },
+                      { id: 'wall_finish', icon: '🎨', label: 'ก่อ-ฉาบ-ทาสี' },
+                      { id: 'ceiling', icon: '🏠', label: 'ฝ้าเพดาน' },
+                      { id: 'area_sqm', icon: '📐', label: 'คิดเป็น ตร.ม.' },
                       { id: 'beam', icon: '🏗️', label: 'เหล็กบีม' },
                       { id: 'plate', icon: '⬛', label: 'เหล็กเพลท & J-Bolt' },
                       { id: 'box_c_pipe', icon: '📦', label: 'กล่อง/C/ท่อ' },
-                      { id: 'pvc', icon: '💧', label: 'ท่อ PVC & ข้อต่อ' },
-                      { id: 'wall_finish', icon: '🎨', label: 'ก่อ-ฉาบ-ทาสี' }
-                    ].map(tab => (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        onClick={() => setSummaryTabFilter(tab.id)}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1 ${
-                          summaryTabFilter === tab.id
-                            ? 'bg-emerald-600 text-white shadow-sm'
-                            : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:text-slate-900'
-                        }`}
-                      >
-                        <span>{tab.icon}</span>
-                        <span>{tab.label}</span>
-                      </button>
-                    ))}
+                      { id: 'pvc', icon: '💧', label: 'ท่อ PVC & ข้อต่อ' }
+                    ].map(tab => {
+                      const tabCnt = tab.id === 'all'
+                        ? rebarItems.length
+                        : rebarItems.filter(it => (it.materialCategory || 'rebar') === tab.id).length;
+                      return (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => {
+                            setSummaryTabFilter(tab.id);
+                            setSelectedRebarGroup('ทั้งหมด');
+                            setSelectedRebarSize('ทั้งหมด');
+                          }}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1 ${
+                            summaryTabFilter === tab.id
+                              ? 'bg-emerald-600 text-white shadow-sm'
+                              : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:text-slate-900'
+                          }`}
+                        >
+                          {tab.icon && <span>{tab.icon}</span>}
+                          <span>{tab.label}</span>
+                          {tabCnt > 0 && (
+                            <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${summaryTabFilter === tab.id ? 'bg-white/25 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-500'}`}>
+                              {tabCnt}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
                   </div>
 
                   {/* 1. สรุปหมวดงานเหล็กเส้น (มอก.) */}
@@ -2930,19 +3437,176 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                     </div>
                   )}
 
+                  {/* 8. สรุปหมวดงานฝ้าเพดาน */}
+                  {(summaryTabFilter === 'all' || summaryTabFilter === 'ceiling') && (
+                    <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+                      <div className="p-4 border-b border-slate-200 dark:border-slate-800 bg-gradient-to-r from-teal-500/10 to-cyan-500/10 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h4 className="font-bold text-xs uppercase tracking-wider text-slate-900 dark:text-white flex items-center gap-1.5">
+                            <span>🏠 ตารางสรุปงานฝ้าเพดาน (พื้นที่ ตร.ม. & รายการสั่งซื้อวัสดุ):</span>
+                          </h4>
+                          <p className="text-[11px] text-slate-500 mt-0.5">
+                            สรุปพื้นที่ฝ้า แผ่นฝ้า โครงคร่าว ซีลายน์/ทีบาร์ ฉากริม สกรู และสีทาฝ้า (รวมเผื่อตัดเศษ)
+                          </p>
+                        </div>
+                        {categorySummaries.ceiling.grand.itemCount > 0 && (
+                          <div className="flex flex-wrap gap-1.5 text-[11px] font-bold">
+                            <span className="px-2.5 py-1 rounded-lg bg-teal-100 dark:bg-teal-950 text-teal-800 dark:text-teal-200">
+                              📐 พื้นที่ฝ้าสุทธิ {categorySummaries.ceiling.grand.netAreaSqm.toFixed(2)} ตร.ม.
+                            </span>
+                            <span className="px-2.5 py-1 rounded-lg bg-cyan-100 dark:bg-cyan-950 text-cyan-800 dark:text-cyan-200">
+                              🧩 แผ่นฝ้ารวม {categorySummaries.ceiling.grand.boardQty.toLocaleString()} แผ่น/เส้น
+                            </span>
+                            <span className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                              📏 โครงคร่าว {categorySummaries.ceiling.grand.frameBars.toLocaleString()} เส้น
+                            </span>
+                            {categorySummaries.ceiling.grand.paintGallons > 0 && (
+                              <span className="px-2.5 py-1 rounded-lg bg-violet-100 dark:bg-violet-950 text-violet-800 dark:text-violet-200">
+                                🎨 สีฝ้า {categorySummaries.ceiling.grand.paintGallons.toFixed(1)} ก.ล. ({categorySummaries.ceiling.grand.paintBuckets.toFixed(1)} ถัง)
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      {categorySummaries.ceiling.rows.length === 0 ? (
+                        <div className="p-6 text-center text-slate-400 text-xs">ไม่มีรายการฝ้าเพดานในระบบ</div>
+                      ) : (
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-xs text-left">
+                            <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300 font-bold border-b border-slate-200 dark:border-slate-800">
+                              <tr>
+                                <th className="p-2.5">ชนิดฝ้าเพดาน</th>
+                                <th className="p-2.5 text-right">พื้นที่สุทธิ (ตร.ม.)</th>
+                                <th className="p-2.5 text-right text-teal-600 dark:text-teal-400">แผ่นฝ้า (แผ่น/เส้น)</th>
+                                <th className="p-2.5 text-right">โครงคร่าว (เส้น)</th>
+                                <th className="p-2.5 text-right">ฉากริม (เส้น)</th>
+                                <th className="p-2.5 text-right">สกรู (ตัว)</th>
+                                <th className="p-2.5 text-right">สีทาฝ้า (ก.ล.)</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-medium">
+                              {categorySummaries.ceiling.rows.map((row, idx) => (
+                                <tr key={idx} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
+                                  <td className="p-2.5 font-bold text-slate-900 dark:text-white">
+                                    {row.label}
+                                    <span className="block text-[10px] font-normal text-slate-400">{row.frameLabel} • {row.wallAngleLabel}</span>
+                                  </td>
+                                  <td className="p-2.5 text-right font-bold">{row.netAreaSqm.toFixed(2)} ตร.ม.</td>
+                                  <td className="p-2.5 text-right font-black text-teal-600 dark:text-teal-400">{row.boardQty.toLocaleString()} {row.boardUnit}</td>
+                                  <td className="p-2.5 text-right">{row.frameBars.toLocaleString()} เส้น</td>
+                                  <td className="p-2.5 text-right">{row.wallAngleBars.toLocaleString()} เส้น</td>
+                                  <td className="p-2.5 text-right">{row.screwQty.toLocaleString()} ตัว</td>
+                                  <td className="p-2.5 text-right text-violet-600 dark:text-violet-400 font-semibold">
+                                    {row.paintGallons > 0 ? `${row.paintGallons.toFixed(2)} ก.ล.` : '-'}
+                                  </td>
+                                </tr>
+                              ))}
+                              <tr className="bg-teal-50/80 dark:bg-teal-950/40 font-black text-slate-900 dark:text-white border-t-2 border-teal-300 dark:border-teal-700">
+                                <td className="p-2.5">รวมงานฝ้าเพดานทั้งหมด</td>
+                                <td className="p-2.5 text-right">{categorySummaries.ceiling.grand.netAreaSqm.toFixed(2)} ตร.ม.</td>
+                                <td className="p-2.5 text-right text-teal-700 dark:text-teal-300">{categorySummaries.ceiling.grand.boardQty.toLocaleString()} แผ่น/เส้น</td>
+                                <td className="p-2.5 text-right">{categorySummaries.ceiling.grand.frameBars.toLocaleString()} เส้น</td>
+                                <td className="p-2.5 text-right">{categorySummaries.ceiling.grand.wallAngleBars.toLocaleString()} เส้น</td>
+                                <td className="p-2.5 text-right">{categorySummaries.ceiling.grand.screwQty.toLocaleString()} ตัว</td>
+                                <td className="p-2.5 text-right text-violet-700 dark:text-violet-300">
+                                  {categorySummaries.ceiling.grand.paintGallons > 0 ? `${categorySummaries.ceiling.grand.paintGallons.toFixed(2)} ก.ล.` : '-'}
+                                </td>
+                              </tr>
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {/* 9. สรุปหมวดงานคิดเป็นตารางเมตร (ผนัง / ฝ้า / ทาสี / พื้น) */}
+                  {(summaryTabFilter === 'all' || summaryTabFilter === 'area_sqm') && (
+                    <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+                      <div className="p-4 border-b border-slate-200 dark:border-slate-800 bg-gradient-to-r from-indigo-500/10 to-sky-500/10 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h4 className="font-bold text-xs uppercase tracking-wider text-slate-900 dark:text-white flex items-center gap-1.5">
+                            <span>📐 ตารางสรุปงานคิดเป็นตารางเมตร (ผนัง / ฝ้า / ทาสี / พื้น):</span>
+                          </h4>
+                          <p className="text-[11px] text-slate-500 mt-0.5">
+                            สรุปพื้นที่เต็ม หักช่องเปิดประตู-หน้าต่าง พื้นที่สุทธิ และพื้นที่รวมเผื่อ BOQ แยกตามประเภทงาน
+                          </p>
+                        </div>
+                        {categorySummaries.areaSqm.grand.itemCount > 0 && (
+                          <div className="flex flex-wrap gap-1.5 text-[11px] font-bold">
+                            <span className="px-2.5 py-1 rounded-lg bg-indigo-100 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-200">
+                              📐 พื้นที่สุทธิรวม {categorySummaries.areaSqm.grand.netAreaSqm.toFixed(2)} ตร.ม.
+                            </span>
+                            <span className="px-2.5 py-1 rounded-lg bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-200">
+                              ✅ รวมเผื่อ BOQ {categorySummaries.areaSqm.grand.totalAreaSqm.toFixed(2)} ตร.ม.
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                      {categorySummaries.areaSqm.rows.length === 0 ? (
+                        <div className="p-6 text-center text-slate-400 text-xs">ไม่มีรายการคิดเป็นตารางเมตรในระบบ</div>
+                      ) : (
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-xs text-left">
+                            <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300 font-bold border-b border-slate-200 dark:border-slate-800">
+                              <tr>
+                                <th className="p-2.5">ประเภทงาน (ตร.ม.)</th>
+                                <th className="p-2.5 text-right">จำนวนรายการ</th>
+                                <th className="p-2.5 text-right">พื้นที่เต็ม (ตร.ม.)</th>
+                                <th className="p-2.5 text-right text-rose-600">หักช่องเปิด (ตร.ม.)</th>
+                                <th className="p-2.5 text-right font-bold text-indigo-600 dark:text-indigo-400">พื้นที่สุทธิ (ตร.ม.)</th>
+                                <th className="p-2.5 text-right font-black text-emerald-600 dark:text-emerald-400">รวมเผื่อ BOQ (ตร.ม.)</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-medium">
+                              {categorySummaries.areaSqm.rows.map((row, idx) => (
+                                <tr key={idx} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
+                                  <td className="p-2.5 font-bold text-slate-900 dark:text-white">{row.label}</td>
+                                  <td className="p-2.5 text-right">{row.count} รายการ</td>
+                                  <td className="p-2.5 text-right">{row.grossAreaSqm.toFixed(2)} ตร.ม.</td>
+                                  <td className="p-2.5 text-right text-rose-500">{row.deductAreaSqm > 0 ? `-${row.deductAreaSqm.toFixed(2)} ตร.ม.` : '-'}</td>
+                                  <td className="p-2.5 text-right font-bold text-indigo-600 dark:text-indigo-400">{row.netAreaSqm.toFixed(2)} ตร.ม.</td>
+                                  <td className="p-2.5 text-right font-black text-emerald-600 dark:text-emerald-400">{row.totalAreaSqm.toFixed(2)} ตร.ม.</td>
+                                </tr>
+                              ))}
+                              <tr className="bg-indigo-50/80 dark:bg-indigo-950/40 font-black text-slate-900 dark:text-white border-t-2 border-indigo-300 dark:border-indigo-700">
+                                <td className="p-2.5">รวมพื้นที่ทั้งหมด</td>
+                                <td className="p-2.5 text-right">{categorySummaries.areaSqm.grand.itemCount} รายการ</td>
+                                <td className="p-2.5 text-right">{categorySummaries.areaSqm.grand.grossAreaSqm.toFixed(2)} ตร.ม.</td>
+                                <td className="p-2.5 text-right text-rose-600">{categorySummaries.areaSqm.grand.deductAreaSqm > 0 ? `-${categorySummaries.areaSqm.grand.deductAreaSqm.toFixed(2)} ตร.ม.` : '-'}</td>
+                                <td className="p-2.5 text-right text-indigo-700 dark:text-indigo-300">{categorySummaries.areaSqm.grand.netAreaSqm.toFixed(2)} ตร.ม.</td>
+                                <td className="p-2.5 text-right text-emerald-700 dark:text-emerald-300">{categorySummaries.areaSqm.grand.totalAreaSqm.toFixed(2)} ตร.ม.</td>
+                              </tr>
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   {/* ========================================================
-                      ตารางรายการถอดเหล็กเส้น (BBS Cut List Table)
-                      แสดงตามขนาดเหล็กจากเล็กไปหามาก (ข้อกำหนด 9)
+                      ตารางรายการถอดวัสดุ — เปลี่ยนตารางและคอลัมน์อัตโนมัติตามหมวดที่คลิกเลือกดู (ข้อ 3!)
                      ======================================================== */}
                   <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
                     <div className="p-4 border-b border-slate-200 dark:border-slate-800 space-y-3">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
                           <h4 className="font-bold text-xs uppercase tracking-wider text-slate-700 dark:text-slate-300">
-                            ตารางถอดเหล็กเส้นและคำนวณเศษคงเหลือ ({rebarItems.length} รายการ)
+                            {summaryTabFilter === 'ceiling'
+                              ? `🏠 รายการถอดปริมาณงานฝ้าเพดาน (${activeTabItems.length} รายการ)`
+                              : summaryTabFilter === 'wall_finish'
+                                ? `🧱🎨 รายการถอดปริมาณงานผนังก่ออิฐ-ฉาบปูน-ทาสี (${activeTabItems.length} รายการ)`
+                                : summaryTabFilter === 'area_sqm'
+                                  ? `📐 รายการถอดปริมาณงานคิดเป็นตารางเมตร (${activeTabItems.length} รายการ)`
+                                  : summaryTabFilter === 'concrete'
+                                    ? `🧱 รายการถอดปริมาณงานปูนคอนกรีต (${activeTabItems.length} รายการ)`
+                                    : summaryTabFilter === 'all'
+                                      ? `ตารางถอดวัสดุทั้งหมดและคำนวณเศษคงเหลือ (${activeTabItems.length} รายการ)`
+                                      : `รายการถอดวัสดุหมวด${CATEGORY_DISPLAY_NAMES[summaryTabFilter] || ''} (${activeTabItems.length} รายการ)`}
                           </h4>
                           <p className="text-[11px] text-slate-400">
-                            กดปุ่มด้านล่างหรือคลิกที่หัวคอลัมน์เพื่อสลับลำดับการเรียงได้ทันที (รองรับเรียงเลขธรรมชาติ T1 → T2 → T10 → T15)
+                            {['ceiling', 'wall_finish', 'area_sqm', 'concrete'].includes(summaryTabFilter)
+                              ? `แสดงเฉพาะรายการในหมวด${CATEGORY_DISPLAY_NAMES[summaryTabFilter]} (ไม่ปนรายการเหล็กเส้น) — กดปุ่มเพิ่มรายการด้านบนเพื่อเพิ่มข้อมูลในหมวดนี้ได้ทันที`
+                              : 'กดปุ่มด้านล่างหรือคลิกที่หัวคอลัมน์เพื่อสลับลำดับการเรียงได้ทันที (รองรับเรียงเลขธรรมชาติ T1 → T2 → T10 → T15)'}
                           </p>
                         </div>
                         <div className="flex items-center gap-3 flex-wrap">
@@ -2965,7 +3629,8 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                         </div>
                       </div>
 
-                      {/* แถบปุ่มเลือกการเรียงลำดับตาราง BBS แบบ 1 คลิก */}
+                      {/* แถบปุ่มเลือกการเรียงลำดับตาราง (แสดงเฉพาะหมวดตัดเชิงเส้น/รวม) */}
+                      {!['ceiling', 'wall_finish', 'area_sqm', 'concrete'].includes(summaryTabFilter) && (
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="text-[11px] font-bold text-slate-500 mr-0.5">เรียงตาม:</span>
@@ -3009,12 +3674,285 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                           {bbsSortDir === 'asc' ? '⬆️ สลับเป็น มาก→น้อย / ยาว→สั้น' : '⬇️ สลับเป็น น้อย→มาก / สั้น→ยาว'}
                         </button>
                       </div>
+                      )}
                     </div>
 
-                    {rebarItems.length === 0 ? (
-                      <div className="p-12 text-center text-slate-400 text-xs">
-                        ยังไม่มีรายการถอดเหล็กเส้น กดปุ่ม "เพิ่มรายการถอดเหล็ก (BBS)" ด้านบน
+                    {activeTabItems.length === 0 ? (
+                      <div className="p-12 text-center text-slate-400 text-xs space-y-2">
+                        <div>
+                          ยังไม่มีรายการในหมวด <b>{CATEGORY_DISPLAY_NAMES[summaryTabFilter] || 'นี้'}</b>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingRebarItem(null);
+                            setRebarForm(buildDefaultFormForCategory(summaryTabFilter === 'all' ? 'rebar' : summaryTabFilter));
+                            setIsRebarEditorOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold shadow-sm"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          เพิ่มรายการ{summaryTabFilter === 'all' ? 'ถอดวัสดุใหม่' : CATEGORY_DISPLAY_NAMES[summaryTabFilter]}เลย
+                        </button>
                       </div>
+                    ) : ['ceiling', 'wall_finish', 'area_sqm', 'concrete'].includes(summaryTabFilter) ? (
+                      (() => {
+                        const scopedRows = [...activeTabItems]
+                          .filter(item => {
+                            const matchGrp = selectedRebarGroup === 'ทั้งหมด' || (item.group || item.category || 'งานโครงสร้างทั่วไป') === selectedRebarGroup;
+                            const q = bbsSearchQuery.trim().toLowerCase();
+                            const matchSearch = !q ||
+                              String(item.label || item.member || '').toLowerCase().includes(q) ||
+                              String(item.group || item.category || '').toLowerCase().includes(q) ||
+                              String(item.rebarType || item.barType || '').toLowerCase().includes(q) ||
+                              String(item.usedFor || item.note || '').toLowerCase().includes(q);
+                            return matchGrp && matchSearch;
+                          })
+                          .sort((a, b) => compareNaturalThai(a.label || a.member, b.label || b.member));
+
+                        if (summaryTabFilter === 'ceiling') {
+                          return (
+                            <div className="overflow-x-auto">
+                              <table className="w-full text-xs text-left">
+                                <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 font-semibold border-b border-slate-200 dark:border-slate-800">
+                                  <tr>
+                                    <th className="p-3">หมวด / ชื่อห้อง-แนวฝ้า</th>
+                                    <th className="p-3">ชนิดฝ้าเพดาน</th>
+                                    <th className="p-3 text-center">ขนาด (ก×ย ม.)</th>
+                                    <th className="p-3 text-right">จำนวน</th>
+                                    <th className="p-3 text-right">หักช่องเปิด</th>
+                                    <th className="p-3 text-right font-bold text-teal-600">พื้นที่สุทธิ (ตร.ม.)</th>
+                                    <th className="p-3">วัสดุสั่งซื้อ (รวมเผื่อ)</th>
+                                    <th className="p-3 text-center">จัดการ</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                                  {scopedRows.map((item) => {
+                                    const cf = calculateCeilingTakeoff(item);
+                                    return (
+                                      <tr key={item.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
+                                        <td className="p-3 font-semibold text-slate-900 dark:text-white">
+                                          <span className="inline-block px-1.5 py-0.5 rounded bg-teal-50 dark:bg-teal-950 text-teal-700 dark:text-teal-300 text-[10px] font-bold mr-1.5">
+                                            {item.group || 'งานฝ้าเพดาน'}
+                                          </span>
+                                          <span>{item.label || item.member}</span>
+                                          {(item.usedFor || item.note) && <span className="block text-[10px] font-normal text-slate-400 mt-0.5">{item.usedFor || item.note}</span>}
+                                        </td>
+                                        <td className="p-3 font-bold text-teal-700 dark:text-teal-300">{cf.ceilingShortLabel}</td>
+                                        <td className="p-3 text-center font-semibold">{cf.ceilingWidth} × {cf.ceilingLength} ม.</td>
+                                        <td className="p-3 text-right">{cf.quantity} ห้อง</td>
+                                        <td className="p-3 text-right text-rose-500">
+                                          {cf.openingAreaSqm > 0 ? `-${cf.openingAreaSqm} ตร.ม.` : '-'}
+                                          {cf.openingItems.length > 0 && (
+                                            <span className="block text-[10px] text-slate-400">{cf.openingItems.map(o => `${o.label} (${o.width}×${o.height}×${o.qty})`).join(', ')}</span>
+                                          )}
+                                        </td>
+                                        <td className="p-3 text-right font-black text-teal-600 dark:text-teal-400 text-sm">{cf.netCeilingAreaSqm} ตร.ม.</td>
+                                        <td className="p-3 text-[11px] leading-snug">
+                                          <div>🧩 <b>{cf.boardQty.toLocaleString()} {cf.boardUnit}</b> • โครงคร่าว <b>{cf.frameBars} เส้น</b> • ฉากริม <b>{cf.wallAngleBars} เส้น</b></div>
+                                          <div className="text-slate-500">
+                                            สกรู {cf.screwQty.toLocaleString()} ตัว
+                                            {cf.compoundKg > 0 ? ` • ปูนฉาบรอยต่อ ${cf.compoundKg} กก.` : ''}
+                                            {cf.includeCeilingPaint && cf.ceilingTotalPaintGallons > 0 ? ` • 🎨 สีฝ้า ${cf.ceilingTotalPaintGallons} ก.ล. (${cf.ceilingTotalPaintBuckets} ถัง)` : ''}
+                                          </div>
+                                        </td>
+                                        <td className="p-3 text-center">
+                                          <div className="flex items-center justify-center gap-1">
+                                            <button type="button" onClick={() => openEditRebarItem(item)} className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300" title="แก้ไข"><Edit2 className="w-3.5 h-3.5" /></button>
+                                            <button type="button" onClick={(e) => handleDeleteRebar(item.id, e)} className="p-1 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-500" title="ลบ"><Trash2 className="w-3.5 h-3.5" /></button>
+                                          </div>
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          );
+                        }
+
+                        if (summaryTabFilter === 'wall_finish') {
+                          return (
+                            <div className="overflow-x-auto">
+                              <table className="w-full text-xs text-left">
+                                <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 font-semibold border-b border-slate-200 dark:border-slate-800">
+                                  <tr>
+                                    <th className="p-3">หมวด / ชื่อผนัง</th>
+                                    <th className="p-3">ขนาด & ช่องเปิดที่หัก</th>
+                                    <th className="p-3 text-right font-bold text-rose-600">พื้นที่สุทธิ (ตร.ม.)</th>
+                                    <th className="p-3">🧱 งานก่อผนัง</th>
+                                    <th className="p-3">🪣 งานฉาบปูน</th>
+                                    <th className="p-3">🎨 งานทาสี</th>
+                                    <th className="p-3 text-center">จัดการ</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                                  {scopedRows.map((item) => {
+                                    const wf = calculateWallFinishTakeoff(item);
+                                    return (
+                                      <tr key={item.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
+                                        <td className="p-3 font-semibold text-slate-900 dark:text-white">
+                                          <span className="inline-block px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-950 text-rose-700 dark:text-rose-300 text-[10px] font-bold mr-1.5">
+                                            {item.group || 'งานผนัง'}
+                                          </span>
+                                          <span>{item.label || item.member}</span>
+                                          {(item.usedFor || item.note) && <span className="block text-[10px] font-normal text-slate-400 mt-0.5">{item.usedFor || item.note}</span>}
+                                        </td>
+                                        <td className="p-3 text-[11px]">
+                                          <div className="font-semibold">{wf.wallLength} × {wf.wallHeight} ม. ({wf.quantity} แผง = {wf.grossWallAreaSqm} ตร.ม.)</div>
+                                          {wf.openingAreaSqm > 0 && (
+                                            <div className="text-[10px] text-rose-500">
+                                              หัก -{wf.openingAreaSqm} ตร.ม.
+                                              {wf.openingItems.length > 0 ? `: ${wf.openingItems.map(o => `${o.label} ${o.width}×${o.height}×${o.qty}`).join(', ')}` : ''}
+                                            </div>
+                                          )}
+                                        </td>
+                                        <td className="p-3 text-right font-black text-rose-600 dark:text-rose-400 text-sm">{wf.netWallAreaSqm} ตร.ม.</td>
+                                        <td className="p-3 text-[11px]">
+                                          {wf.includeBrick ? (
+                                            <>
+                                              <div className="font-bold text-orange-700 dark:text-orange-300">{wf.brickShortLabel}: {wf.brickQty.toLocaleString()} {wf.brickUnit}</div>
+                                              <div className="text-[10px] text-slate-500">
+                                                {wf.mortarCementBags > 0 ? `ปูนก่อ ${wf.mortarCementBags} ถุง` : 'ไม่ใช้ปูนก่อ'}
+                                                {wf.mortarSandCum > 0 ? ` • ทราย ${wf.mortarSandCum} คิว` : ''}
+                                              </div>
+                                            </>
+                                          ) : <span className="text-slate-400">-</span>}
+                                        </td>
+                                        <td className="p-3 text-[11px]">
+                                          {wf.includePlaster ? (
+                                            <>
+                                              <div className="font-bold text-amber-700 dark:text-amber-300">{wf.plasterAreaSqm} ตร.ม. ({wf.plasterSides} ด้าน)</div>
+                                              <div className="text-[10px] text-slate-500">{wf.plasterShortLabel}: {wf.plasterCementBags} ถุง{wf.plasterSandCum > 0 ? ` • ทราย ${wf.plasterSandCum} คิว` : ''}</div>
+                                            </>
+                                          ) : <span className="text-slate-400">-</span>}
+                                        </td>
+                                        <td className="p-3 text-[11px]">
+                                          {wf.includePaint ? (
+                                            <>
+                                              <div className="font-bold text-violet-700 dark:text-violet-300">{wf.paintAreaSqm} ตร.ม. ({wf.paintSides} ด้าน)</div>
+                                              <div className="text-[10px] text-slate-500">รวม {wf.totalPaintGallons} ก.ล. ({wf.totalPaintBuckets5Gal} ถัง)</div>
+                                            </>
+                                          ) : <span className="text-slate-400">-</span>}
+                                        </td>
+                                        <td className="p-3 text-center">
+                                          <div className="flex items-center justify-center gap-1">
+                                            <button type="button" onClick={() => openEditRebarItem(item)} className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300" title="แก้ไข"><Edit2 className="w-3.5 h-3.5" /></button>
+                                            <button type="button" onClick={(e) => handleDeleteRebar(item.id, e)} className="p-1 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-500" title="ลบ"><Trash2 className="w-3.5 h-3.5" /></button>
+                                          </div>
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          );
+                        }
+
+                        if (summaryTabFilter === 'area_sqm') {
+                          return (
+                            <div className="overflow-x-auto">
+                              <table className="w-full text-xs text-left">
+                                <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 font-semibold border-b border-slate-200 dark:border-slate-800">
+                                  <tr>
+                                    <th className="p-3">หมวด / ชื่อรายการ</th>
+                                    <th className="p-3">ประเภทงาน</th>
+                                    <th className="p-3 text-center">ขนาด (ก×ส ม.)</th>
+                                    <th className="p-3 text-center">จำนวน × ด้าน</th>
+                                    <th className="p-3 text-right">พื้นที่เต็ม</th>
+                                    <th className="p-3 text-right text-rose-600">หักช่องเปิด</th>
+                                    <th className="p-3 text-right font-bold text-indigo-600">พื้นที่สุทธิ (ตร.ม.)</th>
+                                    <th className="p-3 text-right font-black text-emerald-600">รวมเผื่อ BOQ (ตร.ม.)</th>
+                                    <th className="p-3 text-center">จัดการ</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                                  {scopedRows.map((item) => {
+                                    const af = calculateAreaSqmTakeoff(item);
+                                    return (
+                                      <tr key={item.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
+                                        <td className="p-3 font-semibold text-slate-900 dark:text-white">
+                                          <span className="inline-block px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 text-[10px] font-bold mr-1.5">
+                                            {item.group || 'งานตารางเมตร'}
+                                          </span>
+                                          <span>{item.label || item.member}</span>
+                                          {(item.usedFor || item.note) && <span className="block text-[10px] font-normal text-slate-400 mt-0.5">{item.usedFor || item.note}</span>}
+                                        </td>
+                                        <td className="p-3 font-bold text-indigo-700 dark:text-indigo-300">{af.areaWorkShortLabel}</td>
+                                        <td className="p-3 text-center font-semibold">{af.areaWidth} × {af.areaHeight} ม.</td>
+                                        <td className="p-3 text-center">{af.quantity} × {af.areaSides} ด้าน</td>
+                                        <td className="p-3 text-right">{af.grossAreaSqm} ตร.ม.</td>
+                                        <td className="p-3 text-right text-rose-500">
+                                          {af.totalDeductAreaSqm > 0 ? `-${af.totalDeductAreaSqm} ตร.ม.` : '-'}
+                                          {af.openingItems.length > 0 && (
+                                            <span className="block text-[10px] text-slate-400">{af.openingItems.map(o => `${o.label} ${o.width}×${o.height}×${o.qty}`).join(', ')}</span>
+                                          )}
+                                        </td>
+                                        <td className="p-3 text-right font-bold text-indigo-600 dark:text-indigo-400">{af.netAreaSqm} ตร.ม.</td>
+                                        <td className="p-3 text-right font-black text-emerald-600 dark:text-emerald-400 text-sm">
+                                          {af.totalAreaSqm} ตร.ม.
+                                          {af.areaWastePercent > 0 && <span className="block text-[10px] font-normal text-slate-400">เผื่อ {af.areaWastePercent}%</span>}
+                                        </td>
+                                        <td className="p-3 text-center">
+                                          <div className="flex items-center justify-center gap-1">
+                                            <button type="button" onClick={() => openEditRebarItem(item)} className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300" title="แก้ไข"><Edit2 className="w-3.5 h-3.5" /></button>
+                                            <button type="button" onClick={(e) => handleDeleteRebar(item.id, e)} className="p-1 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-500" title="ลบ"><Trash2 className="w-3.5 h-3.5" /></button>
+                                          </div>
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          );
+                        }
+
+                        // concrete table
+                        return (
+                          <div className="overflow-x-auto">
+                            <table className="w-full text-xs text-left">
+                              <thead className="bg-slate-50 dark:bg-slate-800/60 text-slate-500 font-semibold border-b border-slate-200 dark:border-slate-800">
+                                <tr>
+                                  <th className="p-3">หมวด / ชิ้นส่วนคอนกรีต</th>
+                                  <th className="p-3">กำลังอัด</th>
+                                  <th className="p-3 text-center">ขนาด (ก×ย×ล ม.)</th>
+                                  <th className="p-3 text-right">จำนวน</th>
+                                  <th className="p-3 text-right">ปริมาตรสุทธิ</th>
+                                  <th className="p-3 text-right">เผื่อเท</th>
+                                  <th className="p-3 text-right font-black text-amber-600">รวมสั่ง (คิว)</th>
+                                  <th className="p-3 text-center">จัดการ</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                                {scopedRows.map((item) => (
+                                  <tr key={item.id} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
+                                    <td className="p-3 font-semibold text-slate-900 dark:text-white">
+                                      <span className="inline-block px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950 text-amber-800 dark:text-amber-300 text-[10px] font-bold mr-1.5">
+                                        {item.group || 'งานคอนกรีต'}
+                                      </span>
+                                      <span>{item.label || item.member}</span>
+                                    </td>
+                                    <td className="p-3 font-bold text-amber-700 dark:text-amber-300">{item.concreteStrength || item.rebarType}</td>
+                                    <td className="p-3 text-center">{item.concreteWidth} × {item.concreteLength} × {item.concreteDepth} ม.</td>
+                                    <td className="p-3 text-right">{item.quantity} จุด</td>
+                                    <td className="p-3 text-right">{item.netVolume} คิว</td>
+                                    <td className="p-3 text-right text-slate-500">+{item.wasteVolume} คิว ({item.wastePercent}%)</td>
+                                    <td className="p-3 text-right font-black text-amber-600 dark:text-amber-400 text-sm">{item.totalVolume} คิว</td>
+                                    <td className="p-3 text-center">
+                                      <div className="flex items-center justify-center gap-1">
+                                        <button type="button" onClick={() => openEditRebarItem(item)} className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300" title="แก้ไข"><Edit2 className="w-3.5 h-3.5" /></button>
+                                        <button type="button" onClick={(e) => handleDeleteRebar(item.id, e)} className="p-1 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-500" title="ลบ"><Trash2 className="w-3.5 h-3.5" /></button>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        );
+                      })()
                     ) : (
                       <div className="overflow-x-auto">
                         <table className="w-full text-xs text-left">
@@ -3076,7 +4014,7 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                            {[...rebarItems]
+                            {[...activeTabItems]
                               .filter(item => {
                                 const matchGrp = selectedRebarGroup === 'ทั้งหมด' || (item.group || item.category || 'งานโครงสร้างทั่วไป') === selectedRebarGroup;
                                 const matchSz = selectedRebarSize === 'ทั้งหมด' || (item.rebarType || item.barType || '').toUpperCase() === selectedRebarSize;
@@ -3276,6 +4214,16 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                                             🎨 ก่อ-ฉาบ-ทาสี
                                           </span>
                                         )}
+                                        {item.materialCategory === 'ceiling' && (
+                                          <span className="px-1.5 py-0.5 rounded bg-teal-100 text-teal-700 dark:bg-teal-950 dark:text-teal-300 text-[10px] font-bold">
+                                            🏠 ฝ้าเพดาน
+                                          </span>
+                                        )}
+                                        {item.materialCategory === 'area_sqm' && (
+                                          <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 dark:bg-indigo-950 dark:text-indigo-300 text-[10px] font-bold">
+                                            📐 คิดเป็น ตร.ม.
+                                          </span>
+                                        )}
                                         {item.isReusedOffcut && (
                                           <span className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
                                             {item.overflowQuantity > 0
@@ -3379,6 +4327,24 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                                             <div className="text-[10px] text-rose-500">หักช่องเปิด -{item.openingAreaSqm} ตร.ม.</div>
                                           )}
                                         </div>
+                                      ) : item.materialCategory === 'ceiling' ? (
+                                        <div className="text-[11px] leading-snug">
+                                          <div className="font-semibold text-teal-700 dark:text-teal-300">
+                                            ฝ้า {item.ceilingWidth || 4}×{item.ceilingLength || 4} ม.
+                                          </div>
+                                          {Number(item.openingAreaSqm) > 0 && (
+                                            <div className="text-[10px] text-rose-500">หักช่องเปิด -{item.openingAreaSqm} ตร.ม.</div>
+                                          )}
+                                        </div>
+                                      ) : item.materialCategory === 'area_sqm' ? (
+                                        <div className="text-[11px] leading-snug">
+                                          <div className="font-semibold text-indigo-700 dark:text-indigo-300">
+                                            {item.areaWidth || 4}×{item.areaHeight || 3} ม.{Number(item.areaSides) > 1 ? ` (${item.areaSides} ด้าน)` : ''}
+                                          </div>
+                                          {Number(item.totalDeductAreaSqm || item.openingAreaSqm) > 0 && (
+                                            <div className="text-[10px] text-rose-500">หักช่องเปิด -{item.totalDeductAreaSqm || item.openingAreaSqm} ตร.ม.</div>
+                                          )}
+                                        </div>
                                       ) : item.materialCategory === 'pvc' && (item.pvcType === 'fitting' || item.pvcType === 'valve') ? (
                                         `ข้อต่อ ${item.fittingSize || '2"'}`
                                       ) : item.isReusedOffcut ? (
@@ -3406,24 +4372,28 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                                     <td className="p-3 text-right font-semibold text-slate-900 dark:text-white whitespace-nowrap">
                                       {item.materialCategory === 'wall_finish'
                                         ? `${item.netWallAreaSqm || 0} ตร.ม.`
-                                        : item.materialCategory === 'concrete'
-                                          ? `${item.totalVolume || 0} คิว`
-                                          : item.materialCategory === 'plate' || (item.materialCategory === 'pvc' && (item.pvcType === 'fitting' || item.pvcType === 'valve'))
-                                            ? '-'
-                                            : `${cutLen} ม.`}
+                                        : item.materialCategory === 'ceiling'
+                                          ? `${item.netCeilingAreaSqm || 0} ตร.ม.`
+                                          : item.materialCategory === 'area_sqm'
+                                            ? `${item.totalAreaSqm || item.netAreaSqm || 0} ตร.ม.`
+                                            : item.materialCategory === 'concrete'
+                                              ? `${item.totalVolume || 0} คิว`
+                                              : item.materialCategory === 'plate' || (item.materialCategory === 'pvc' && (item.pvcType === 'fitting' || item.pvcType === 'valve'))
+                                                ? '-'
+                                                : `${cutLen} ม.`}
                                     </td>
                                     <td className="p-3 text-right font-semibold text-slate-900 dark:text-white whitespace-nowrap">
-                                      {item.quantity} {item.materialCategory === 'plate' ? 'แผ่น' : item.materialCategory === 'wall_finish' ? 'แผง' : item.materialCategory === 'concrete' ? 'จุด' : 'ชิ้น'}
+                                      {item.quantity} {item.materialCategory === 'plate' ? 'แผ่น' : item.materialCategory === 'wall_finish' ? 'แผง' : item.materialCategory === 'ceiling' ? 'ห้อง' : item.materialCategory === 'area_sqm' ? 'ด้าน' : item.materialCategory === 'concrete' ? 'จุด' : 'ชิ้น'}
                                     </td>
                                     <td className="p-3 text-right font-bold text-emerald-600 dark:text-emerald-400 text-sm whitespace-nowrap">
-                                      {item.materialCategory === 'plate' || item.materialCategory === 'concrete' || item.materialCategory === 'wall_finish' || (item.materialCategory === 'pvc' && (item.pvcType === 'fitting' || item.pvcType === 'valve')) ? '-' : item.isComboSecondary ? (
+                                      {['plate', 'concrete', 'wall_finish', 'ceiling', 'area_sqm'].includes(item.materialCategory) || (item.materialCategory === 'pvc' && (item.pvcType === 'fitting' || item.pvcType === 'valve')) ? '-' : item.isComboSecondary ? (
                                         <span className="text-indigo-600 dark:text-indigo-400 text-xs font-bold">0 <span className="text-[10px] font-normal">เส้น (ร่วมเส้น)</span></span>
                                       ) : (
                                         <>{barsNeeded} <span className="text-[10px] font-normal text-slate-400">เส้น</span></>
                                       )}
                                     </td>
                                     <td className="p-3 text-right font-bold text-amber-600 dark:text-amber-400 text-xs align-middle">
-                                      {item.materialCategory === 'plate' || item.materialCategory === 'concrete' || item.materialCategory === 'wall_finish' || (item.materialCategory === 'pvc' && (item.pvcType === 'fitting' || item.pvcType === 'valve')) ? '-' : (
+                                      {['plate', 'concrete', 'wall_finish', 'ceiling', 'area_sqm'].includes(item.materialCategory) || (item.materialCategory === 'pvc' && (item.pvcType === 'fitting' || item.pvcType === 'valve')) ? '-' : (
                                         <div className="flex flex-col items-end gap-1">
                                           {/* แถวบน: ตัวเลขเศษเหลือ + วงกลมสีเขียว/สีแดงข้างหลังไม่ทับตัวเลข (ข้อ 3 & ข้อ 4) */}
                                           <div className="inline-flex items-center justify-end gap-2">
@@ -3479,7 +4449,7 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                                       )}
                                     </td>
                                     <td className="p-3 text-right font-bold whitespace-nowrap">
-                                      {item.materialCategory === 'plate' || item.materialCategory === 'concrete' || item.materialCategory === 'wall_finish' || (item.materialCategory === 'pvc' && (item.pvcType === 'fitting' || item.pvcType === 'valve')) ? (
+                                      {['plate', 'concrete', 'wall_finish', 'ceiling', 'area_sqm'].includes(item.materialCategory) || (item.materialCategory === 'pvc' && (item.pvcType === 'fitting' || item.pvcType === 'valve')) ? (
                                         <span className="text-slate-400 font-normal">-</span>
                                       ) : (() => {
                                         const offcutPieces = item.offcutQuantity !== undefined && item.offcutQuantity !== null && item.offcutQuantity !== ''
@@ -3518,6 +4488,8 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                                         <span className="text-rose-600 dark:text-rose-400 text-[11px]" title="น้ำหนักบรรทุกคงที่ของผนัง (ไม่นับรวมในยอดเหล็ก)">
                                           {item.wallDeadLoadKg > 0 ? `${(item.wallDeadLoadKg / 1000).toFixed(2)} ตัน (ผนัง)` : '-'}
                                         </span>
+                                      ) : item.materialCategory === 'ceiling' || item.materialCategory === 'area_sqm' ? (
+                                        <span className="text-slate-400">-</span>
                                       ) : `${weightKg} กก.`}
                                     </td>
                                     <td className="p-3 text-center min-w-[130px]">
@@ -3534,6 +4506,15 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                                           {item.includeBrick && <div className="text-orange-700 dark:text-orange-300 font-bold">🧱 {Number(item.brickQty || 0).toLocaleString()} {item.brickUnit || 'ก้อน'}</div>}
                                           {item.includePlaster && <div className="text-amber-700 dark:text-amber-300 font-semibold">🪣 ฉาบ {item.plasterCementBags || 0} ถุง</div>}
                                           {item.includePaint && <div className="text-violet-700 dark:text-violet-300 font-semibold">🎨 สี {item.totalPaintGallons || 0} ก.ล.</div>}
+                                        </div>
+                                      ) : item.materialCategory === 'ceiling' ? (
+                                        <div className="text-[10px] leading-tight text-left space-y-0.5 bg-teal-50/60 dark:bg-teal-950/30 px-2 py-1 rounded-lg border border-teal-200/70 dark:border-teal-800/50">
+                                          <div className="text-teal-700 dark:text-teal-300 font-bold">🏠 {Number(item.boardQty || 0).toLocaleString()} {item.boardUnit || 'แผ่น'}</div>
+                                          <div className="text-slate-600 dark:text-slate-300">โครง {item.frameBars || 0} เส้น</div>
+                                        </div>
+                                      ) : item.materialCategory === 'area_sqm' ? (
+                                        <div className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400">
+                                          📐 สุทธิ {item.netAreaSqm || 0} ตร.ม.
                                         </div>
                                       ) : item.materialCategory === 'pvc' && (item.pvcType === 'fitting' || item.pvcType === 'valve') ? (
                                         <span className="text-[10px] text-cyan-600">อุปกรณ์ข้อต่อ/วาล์ว</span>
@@ -3582,73 +4563,7 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                                       <div className="flex items-center justify-center gap-1">
                                         <button
                                           type="button"
-                                          onClick={() => {
-                                            setEditingRebarItem(item);
-                                            setRebarForm({
-                                              group: groupName,
-                                              label: label,
-                                              materialCategory: item.materialCategory || 'rebar',
-                                              rebarType: barType,
-                                              standardLength: stdLen,
-                                              cutLength: cutLen,
-                                              quantity: item.quantity,
-                                              usedFor: item.usedFor || '',
-                                              note: item.note || '',
-                                              isReusedOffcut: Boolean(item.isReusedOffcut),
-                                              reusedOffcutId: item.reusedOffcutId || item.offcutAllocations?.[0]?.offcutId || '',
-                                              reusedOffcutIds: Array.from(new Set([
-                                                ...(Array.isArray(item.offcutAllocations) ? item.offcutAllocations.map(a => a.offcutId) : []),
-                                                ...(Array.isArray(item.reusedOffcutIds) ? item.reusedOffcutIds : []),
-                                                ...(item.reusedOffcutId ? [item.reusedOffcutId] : [])
-                                              ].filter(Boolean))),
-                                              useCustomPiecesPerBar: Boolean(item.useCustomPiecesPerBar),
-                                              customPiecesPerBar: Number(item.customPiecesPerBar) || Number(item.piecesPerBar) || Number(item.piecesPerStandardBar) || 1,
-                                              enableComboCut: false,
-                                              comboGroup: '',
-                                              comboLabel: '',
-                                              comboCutLength: 0,
-                                              comboNote: '',
-                                              subCategory: item.subCategory || 'H-Beam',
-                                              customType: Boolean(item.customType),
-                                              customSize: item.customSize || '',
-                                              customWeight: item.customWeight || '',
-                                              plateWidth: item.plateWidth || 300,
-                                              plateLength: item.plateLength || 300,
-                                              plateThickness: item.plateThickness || 6,
-                                              plateWeightKg: item.plateWeightKg || 4.24,
-                                              jboltSize: item.jboltSize || 'DB16',
-                                              jboltLength: item.jboltLength || 0.40,
-                                              jboltQtyPerPlate: item.jboltQtyPerPlate || 4,
-                                              nutQtyPerPlate: item.nutQtyPerPlate || 4,
-                                              washerQtyPerPlate: item.washerQtyPerPlate || 4,
-                                              pvcType: item.pvcType || 'pipe',
-                                              fittingName: item.fittingName || 'ข้อต่อตรง',
-                                              fittingSize: item.fittingSize || '2"',
-                                              concreteWidth: item.concreteWidth || 0.50,
-                                              concreteLength: item.concreteLength || 4.00,
-                                              concreteDepth: item.concreteDepth || item.concreteHeight || 0.50,
-                                              concreteStrength: item.concreteStrength || '240 ksc',
-                                              concreteWastePercent: item.concreteWastePercent !== undefined ? item.concreteWastePercent : (item.wastePercent !== undefined ? item.wastePercent : 5.0),
-                                              wallLength: item.wallLength || 4.0,
-                                              wallHeight: item.wallHeight || 3.0,
-                                              openingAreaSqm: item.openingAreaSqm || 0,
-                                              includeBrick: item.includeBrick !== undefined ? Boolean(item.includeBrick) : true,
-                                              brickType: item.brickType || 'aac_7_5',
-                                              brickWastePercent: item.brickWastePercent !== undefined ? item.brickWastePercent : 5,
-                                              includePlaster: item.includePlaster !== undefined ? Boolean(item.includePlaster) : true,
-                                              plasterType: item.plasterType || 'plaster_aac',
-                                              plasterSides: item.plasterSides || 2,
-                                              plasterThicknessCm: item.plasterThicknessCm || 1.0,
-                                              plasterWastePercent: item.plasterWastePercent !== undefined ? item.plasterWastePercent : 5,
-                                              includePaint: item.includePaint !== undefined ? Boolean(item.includePaint) : true,
-                                              paintType: item.paintType || 'acrylic_interior',
-                                              paintSides: item.paintSides || 2,
-                                              primerCoats: item.primerCoats !== undefined ? item.primerCoats : 1,
-                                              topCoats: item.topCoats !== undefined ? item.topCoats : 2,
-                                              paintWastePercent: item.paintWastePercent !== undefined ? item.paintWastePercent : 5
-                                            });
-                                            setIsRebarEditorOpen(true);
-                                          }}
+                                          onClick={() => openEditRebarItem(item)}
                                           className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300"
                                           title="แก้ไข"
                                         >
@@ -5306,12 +6221,14 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
               </button>
             </div>
 
-            {/* Top Category Tabs (7 หมวดงานหลัก) */}
-            <div className="grid grid-cols-4 sm:grid-cols-7 p-2 bg-slate-100/80 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 gap-1 text-center">
+            {/* Top Category Tabs (9 หมวดงานหลัก) */}
+            <div className="grid grid-cols-3 sm:grid-cols-5 lg:grid-cols-9 p-2 bg-slate-100/80 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 gap-1 text-center">
               {[
                 { id: 'rebar', icon: '🔩', title: 'เหล็กเส้น', sub: 'มอก. RB/DB' },
                 { id: 'concrete', icon: '🧱', title: 'ปูนคอนกรีต', sub: 'คิดปริมาณคิว' },
                 { id: 'wall_finish', icon: '🎨', title: 'ก่อ-ฉาบ-ทาสี', sub: 'ผนัง/ปูน/สี' },
+                { id: 'ceiling', icon: '🏠', title: 'ฝ้าเพดาน', sub: 'ฉาบเรียบ/ทีบาร์' },
+                { id: 'area_sqm', icon: '📐', title: 'คิดเป็น ตร.ม.', sub: 'ผนัง/ฝ้า/สี' },
                 { id: 'beam', icon: '🏗️', title: 'เหล็กบีม', sub: 'H/I/WF' },
                 { id: 'plate', icon: '⬛', title: 'เหล็กเพลท', sub: 'Plate+J-Bolt' },
                 { id: 'box_c_pipe', icon: '📦', title: 'กล่อง/C/ท่อ', sub: 'เหล็กรูปพรรณ' },
@@ -5329,6 +6246,12 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                       defaultStdLen = 0;
                     } else if (cat.id === 'wall_finish') {
                       defaultType = 'อิฐมวลเบา 7.5 ซม. + ฉาบ2ด้าน + สี2ด้าน';
+                      defaultStdLen = 0;
+                    } else if (cat.id === 'ceiling') {
+                      defaultType = 'ฝ้าฉาบเรียบ 9มม. + ทาสี';
+                      defaultStdLen = 0;
+                    } else if (cat.id === 'area_sqm') {
+                      defaultType = 'ผนัง (ตร.ม.)';
                       defaultStdLen = 0;
                     } else if (cat.id === 'beam') { 
                       defaultType = 'H 100x50x5x7 mm.'; 
@@ -5350,6 +6273,8 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                     }
                     setRebarForm({
                       ...rebarForm,
+                      // เมื่อสลับหมวดตอนสร้างใหม่ -> แยกชื่อกลุ่ม/เบอร์ NO ตามหมวดวัสดุนั้นอัตโนมัติ (ไม่ดึง NO ของเหล็กไปปนฝ้า!)
+                      ...(!editingRebarItem ? { group: getDefaultGroupForCategory(cat.id) } : {}),
                       materialCategory: cat.id,
                       rebarType: defaultType,
                       standardLength: defaultStdLen,
@@ -5393,7 +6318,9 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                     { no: 'NO.4', name: 'งานพื้น' },
                     { no: 'NO.5', name: 'งานโครงสร้างเหล็ก' },
                     { no: 'NO.6', name: 'งานสุขาภิบาล/ท่อ' },
-                    { no: 'NO.7', name: 'งานผนังก่อ-ฉาบ-ทาสี' }
+                    { no: 'NO.7', name: 'งานผนังก่อ-ฉาบ-ทาสี' },
+                    { no: 'NO.8', name: 'งานฝ้าเพดาน' },
+                    { no: 'NO.9', name: 'งานคิดเป็น ตร.ม.' }
                   ].map(item => {
                     const fullText = `${item.name} ${item.no}`;
                     const isSelected = rebarForm.group === fullText || rebarForm.group === item.name;
@@ -5422,59 +6349,86 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                   placeholder="พิมพ์ชื่อกลุ่ม/หมวดงานใหม่ หรือเลือกจากด้านบน (เช่น ฐานราก F1 NO.1)"
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 font-semibold"
                 />
-                {/* ใต้ข้างล่าง: ล็อคเบอร์ NO หมวดงาน (พิมพ์เองได้อิสระ หรือกดปุ่มด่วน) */}
-                <div className="mt-2 p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 space-y-1.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-bold text-slate-700 dark:text-slate-200 text-[11px] flex items-center gap-1">
-                      🏷️ ล็อคเบอร์ NO หมวด:
-                    </span>
-                    <input
-                      type="text"
-                      value={(() => {
-                        const m = (rebarForm.group || '').match(/NO[\.\s].*$/i);
-                        return m ? m[0] : '';
-                      })()}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        const m = (rebarForm.group || '').match(/NO[\.\s].*$/i);
-                        const base = m ? (rebarForm.group || '').slice(0, m.index).trim() : (rebarForm.group || '').trim();
-                        if (!val.trim()) {
-                          setRebarForm({ ...rebarForm, group: base });
-                        } else {
-                          const formatted = /^NO[\.\s]/i.test(val.trim()) ? val.trim() : `NO.${val.trim()}`;
-                          setRebarForm({ ...rebarForm, group: base ? `${base} ${formatted}` : formatted });
-                        }
-                      }}
-                      placeholder="พิมพ์เบอร์ NO เองได้ (เช่น NO.1, NO.15, 2A)"
-                      className="px-2.5 py-1 w-56 rounded-lg border border-emerald-400 dark:border-emerald-600 bg-white dark:bg-slate-900 font-mono font-bold text-emerald-700 dark:text-emerald-300 text-xs focus:ring-2 focus:ring-emerald-500/20 outline-none shadow-sm"
-                    />
-                    <span className="text-[10px] text-slate-400">(พิมพ์เลขหรือรหัสใดก็ได้ ระบบจะล็อคต่อท้ายชื่อหมวดอัตโนมัติ)</span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-slate-200/60 dark:border-slate-700/60 text-[10px]">
-                    <span className="text-slate-400 text-[10px]">ปุ่มด่วน:</span>
-                    {['NO.1', 'NO.2', 'NO.3', 'NO.4', 'NO.5', 'NO.6', 'NO.7', 'NO.8', 'NO.9', 'NO.10'].map((no) => {
-                      const isSelected = (rebarForm.group || '').includes(no);
-                      return (
-                        <button
-                          key={no}
-                          type="button"
-                          onClick={() => {
-                            const m = (rebarForm.group || '').match(/NO[\.\s].*$/i);
-                            const base = m ? (rebarForm.group || '').slice(0, m.index).trim() : (rebarForm.group || '').trim();
-                            setRebarForm({ ...rebarForm, group: base ? `${base} ${no}` : no });
-                          }}
-                          className={`px-1.5 py-0.5 rounded font-mono font-bold text-[10px] border transition-colors ${
-                            isSelected
-                              ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
-                              : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
-                          }`}
-                        >
-                          {no}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
+                {/* ใต้ข้างล่าง: ล็อคเบอร์ NO หมวดงานแบบแยกหมวดวัสดุอัตโนมัติ (ข้อ 4!) */}
+                {(() => {
+                  const curNoCode = extractNoCode(rebarForm.group);
+                  const autoMatchedGroup = curNoCode ? categoryNoGroupMap.get(curNoCode) : null;
+                  const savedNoEntries = Array.from(categoryNoGroupMap.entries());
+                  const catDisplayName = CATEGORY_DISPLAY_NAMES[activeFormCategory] || activeFormCategory;
+                  return (
+                    <div className="mt-2 p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-slate-700 dark:text-slate-200 text-[11px] flex items-center gap-1">
+                          🏷️ ล็อคเบอร์ NO หมวด ({catDisplayName}):
+                        </span>
+                        <input
+                          type="text"
+                          value={curNoCode}
+                          onChange={(e) => applyNoCodeToFormGroup(e.target.value)}
+                          placeholder="พิมพ์เบอร์ เช่น 99 หรือ NO.99"
+                          className="px-2.5 py-1 w-48 rounded-lg border border-emerald-400 dark:border-emerald-600 bg-white dark:bg-slate-900 font-mono font-bold text-emerald-700 dark:text-emerald-300 text-xs focus:ring-2 focus:ring-emerald-500/20 outline-none shadow-sm"
+                        />
+                        {autoMatchedGroup ? (
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-950/70 text-emerald-800 dark:text-emerald-300 text-[10px] font-bold border border-emerald-300 dark:border-emerald-700">
+                            🔒 ดึงชื่ออัตโนมัติในหมวด{catDisplayName}: {autoMatchedGroup}
+                          </span>
+                        ) : (
+                          <span className="text-[10px] text-slate-400">
+                            (พิมพ์เบอร์ที่มีอยู่แล้วในหมวด{catDisplayName} ระบบจะล็อคชื่อหมวดให้อัตโนมัติ แยกอิสระจากหมวดอื่น)
+                          </span>
+                        )}
+                      </div>
+
+                      {/* ปุ่มด่วนเบอร์ NO ที่มีอยู่จริงแล้วในหมวดวัสดุนี้ */}
+                      {savedNoEntries.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-slate-200/60 dark:border-slate-700/60 text-[10px]">
+                          <span className="text-emerald-700 dark:text-emerald-400 font-bold text-[10px]">
+                            🔒 เบอร์ NO ที่มีในหมวด{catDisplayName}:
+                          </span>
+                          {savedNoEntries.map(([noCode, fullGrp]) => {
+                            const isExactMatch = curNoCode === noCode;
+                            return (
+                              <button
+                                key={noCode}
+                                type="button"
+                                onClick={() => setRebarForm({ ...rebarForm, group: fullGrp })}
+                                className={`px-2 py-0.5 rounded font-bold text-[10px] border transition-colors ${
+                                  isExactMatch
+                                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                                    : 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700 hover:bg-emerald-100'
+                                }`}
+                                title={`คลิกเพื่อล็อคชื่อหมวด "${fullGrp}"`}
+                              >
+                                <span className="font-mono">{noCode}</span> • {fullGrp.replace(/(?:^|\s)NO\.?\s*[A-Za-z0-9_-]+\s*$/i, '').trim() || fullGrp}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-slate-200/60 dark:border-slate-700/60 text-[10px]">
+                        <span className="text-slate-400 text-[10px]">ปุ่มด่วน:</span>
+                        {['NO.1', 'NO.2', 'NO.3', 'NO.4', 'NO.5', 'NO.6', 'NO.7', 'NO.8', 'NO.9', 'NO.10'].map((no) => {
+                          const isSelected = curNoCode === no;
+                          return (
+                            <button
+                              key={no}
+                              type="button"
+                              onClick={() => applyNoCodeToFormGroup(no)}
+                              className={`px-1.5 py-0.5 rounded font-mono font-bold text-[10px] border transition-colors ${
+                                isSelected
+                                  ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                                  : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                              }`}
+                            >
+                              {no}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* ชื่อส่วนโครงสร้าง (Common Field) พร้อมระบบเบอร์ NO */}
@@ -5496,18 +6450,38 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                         'ผนังรั้วรอบโครงการ',
                         'ผนังบ่อ/ห้องเครื่อง'
                       ]
-                    : [
-                        'เสา C1',
-                        'เสา C1 ช่วงล่าง',
-                        'เสา C2',
-                        'คาน B1',
-                        'คาน B2',
-                        'ฐานราก F1',
-                        'เหล็กเสริมเสา',
-                        'เพลทหัวเสา P1',
-                        'แปหลังคา C1',
-                        'พื้นคอนกรีต S1'
-                      ]
+                    : rebarForm.materialCategory === 'ceiling'
+                      ? [
+                          'ฝ้าห้องนั่งเล่น',
+                          'ฝ้าห้องนอน 1',
+                          'ฝ้าห้องนอน 2',
+                          'ฝ้าห้องน้ำ',
+                          'ฝ้าห้องครัว',
+                          'ฝ้าโถงทางเดิน',
+                          'ฝ้าชายคารอบบ้าน',
+                          'ฝ้าสำนักงาน'
+                        ]
+                      : rebarForm.materialCategory === 'area_sqm'
+                        ? [
+                            'ผนังภายใน (ตร.ม.)',
+                            'ผนังภายนอก (ตร.ม.)',
+                            'ฝ้าเพดานชั้น 1 (ตร.ม.)',
+                            'ทาสีภายใน (ตร.ม.)',
+                            'ทาสีภายนอก (ตร.ม.)',
+                            'ปูกระเบื้องพื้น (ตร.ม.)'
+                          ]
+                        : [
+                            'เสา C1',
+                            'เสา C1 ช่วงล่าง',
+                            'เสา C2',
+                            'คาน B1',
+                            'คาน B2',
+                            'ฐานราก F1',
+                            'เหล็กเสริมเสา',
+                            'เพลทหัวเสา P1',
+                            'แปหลังคา C1',
+                            'พื้นคอนกรีต S1'
+                          ]
                   ).map(name => {
                     const isSelected = rebarForm.label === name;
                     return (
@@ -5851,8 +6825,8 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                     </span>
                   </div>
 
-                  {/* มิติผนัง: ยาว x สูง x จำนวนแผง และ หักพื้นที่ช่องเปิดประตู/หน้าต่าง */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {/* มิติผนัง: ยาว x สูง x จำนวนแผง */}
+                  <div className="grid grid-cols-3 gap-2">
                     <div>
                       <label className="block text-[11px] font-semibold mb-1 text-slate-700 dark:text-slate-300">
                         ความยาวผนัง (ม.)
@@ -5896,53 +6870,10 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                         className="w-full px-2.5 py-2 rounded-xl border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900 font-bold text-center"
                       />
                     </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold mb-1 text-slate-700 dark:text-slate-300">
-                        หักช่องเปิดรวม (ตร.ม.)
-                      </label>
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        value={rebarForm.openingAreaSqm ?? 0}
-                        onChange={(e) => setRebarForm({ ...rebarForm, openingAreaSqm: Math.max(0, Number(e.target.value)) })}
-                        placeholder="0.00"
-                        className="w-full px-2.5 py-2 rounded-xl border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900 font-bold text-center text-rose-600 dark:text-rose-400"
-                      />
-                    </div>
                   </div>
 
-                  {/* ปุ่มด่วนบวกหักช่องเปิดประตู/หน้าต่าง */}
-                  <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
-                    <span className="text-slate-500 font-semibold">🚪 หักช่องเปิดด่วน:</span>
-                    {[
-                      { label: '+ ประตู 0.8×2.0 (1.60)', area: 1.60 },
-                      { label: '+ ประตู 0.9×2.0 (1.80)', area: 1.80 },
-                      { label: '+ หน้าต่าง 1.2×1.1 (1.32)', area: 1.32 },
-                      { label: '+ หน้าต่าง 1.5×1.2 (1.80)', area: 1.80 }
-                    ].map(btn => (
-                      <button
-                        key={btn.label}
-                        type="button"
-                        onClick={() => setRebarForm({
-                          ...rebarForm,
-                          openingAreaSqm: Number(((Number(rebarForm.openingAreaSqm) || 0) + btn.area).toFixed(2))
-                        })}
-                        className="px-2 py-0.5 rounded-lg bg-white dark:bg-slate-800 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 hover:bg-rose-100 font-semibold"
-                      >
-                        {btn.label}
-                      </button>
-                    ))}
-                    {Number(rebarForm.openingAreaSqm) > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setRebarForm({ ...rebarForm, openingAreaSqm: 0 })}
-                        className="px-2 py-0.5 rounded-lg bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200 font-bold"
-                      >
-                        ล้างช่องเปิด
-                      </button>
-                    )}
-                  </div>
+                  {/* รายการหักช่องเปิดประตู / หน้าต่าง กว้าง × สูง × จำนวน (ข้อ 2!) */}
+                  {renderOpeningsEditor('🚪 หักช่องเปิดประตู / หน้าต่างผนัง (กว้าง × สูง × จำนวน)')}
 
                   {/* 1. การ์ดงานก่อผนัง */}
                   <div className={`p-3 rounded-xl border transition-all space-y-2 ${rebarForm.includeBrick ? 'bg-white dark:bg-slate-900 border-orange-300 dark:border-orange-700' : 'bg-slate-100/60 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700 opacity-70'}`}>
@@ -6162,6 +7093,270 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                       </div>
                     )}
                   </div>
+                </div>
+              )}
+
+              {/* ========================================================
+                  หมวด 1.9: งานฝ้าเพดาน (Ceiling Takeoff) — ข้อ 1!
+                 ======================================================== */}
+              {rebarForm.materialCategory === 'ceiling' && (
+                <div className="space-y-3.5 p-3.5 rounded-2xl bg-teal-50/50 dark:bg-teal-950/20 border border-teal-200 dark:border-teal-900/50">
+                  <div className="flex items-center justify-between flex-wrap gap-1">
+                    <span className="font-bold text-teal-900 dark:text-teal-300 text-xs flex items-center gap-1.5">
+                      🏠 หมวดงานฝ้าเพดาน (ฉาบเรียบ / ทีบาร์ / สมาร์ทบอร์ด / ระแนง)
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full bg-teal-600 text-white text-[10px] font-bold">
+                      พื้นที่ฝ้าสุทธิ: {currentCalc.netCeilingAreaSqm || 0} ตร.ม.
+                    </span>
+                  </div>
+
+                  {/* ชนิดฝ้าเพดาน */}
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+                    <div className="sm:col-span-3">
+                      <label className="block text-[11px] font-semibold mb-1 text-slate-700 dark:text-slate-300">
+                        ชนิดฝ้าเพดาน (มาตรฐาน BOQ)
+                      </label>
+                      <select
+                        value={rebarForm.ceilingType || 'gypsum_9mm_smooth'}
+                        onChange={(e) => setRebarForm({ ...rebarForm, ceilingType: e.target.value })}
+                        className="w-full px-3 py-2 rounded-xl border border-teal-200 dark:border-teal-800 bg-white dark:bg-slate-900 font-bold text-teal-900 dark:text-teal-200 text-xs"
+                      >
+                        {CEILING_TYPES.map(c => (
+                          <option key={c.value} value={c.value}>{c.label}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold mb-1 text-slate-700 dark:text-slate-300">
+                        เผื่อตัดเศษ (%)
+                      </label>
+                      <input
+                        type="number"
+                        step="1"
+                        min="0"
+                        max="25"
+                        value={rebarForm.ceilingWastePercent ?? 5}
+                        onChange={(e) => setRebarForm({ ...rebarForm, ceilingWastePercent: Math.max(0, Number(e.target.value)) })}
+                        className="w-full px-2.5 py-2 rounded-xl border border-teal-200 dark:border-teal-800 bg-white dark:bg-slate-900 font-bold text-center"
+                      />
+                    </div>
+                  </div>
+
+                  {/* มิติฝ้า: กว้าง × ยาว × จำนวนห้อง */}
+                  <div className="grid grid-cols-3 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-semibold mb-1 text-slate-700 dark:text-slate-300">
+                        กว้าง (ม.)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0.1"
+                        required
+                        value={rebarForm.ceilingWidth || ''}
+                        onChange={(e) => setRebarForm({ ...rebarForm, ceilingWidth: Number(e.target.value) })}
+                        placeholder="4.00"
+                        className="w-full px-2.5 py-2 rounded-xl border border-teal-200 dark:border-teal-800 bg-white dark:bg-slate-900 font-bold text-center"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold mb-1 text-slate-700 dark:text-slate-300">
+                        ยาว (ม.)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0.1"
+                        required
+                        value={rebarForm.ceilingLength || ''}
+                        onChange={(e) => setRebarForm({ ...rebarForm, ceilingLength: Number(e.target.value) })}
+                        placeholder="4.00"
+                        className="w-full px-2.5 py-2 rounded-xl border border-teal-200 dark:border-teal-800 bg-white dark:bg-slate-900 font-bold text-center"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold mb-1 text-slate-700 dark:text-slate-300">
+                        จำนวนห้อง/ผืน
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        required
+                        value={rebarForm.quantity || 1}
+                        onChange={(e) => setRebarForm({ ...rebarForm, quantity: Math.max(1, parseInt(e.target.value) || 1) })}
+                        className="w-full px-2.5 py-2 rounded-xl border border-teal-200 dark:border-teal-800 bg-white dark:bg-slate-900 font-bold text-center"
+                      />
+                    </div>
+                  </div>
+
+                  {/* หักช่องเปิดฝ้า เช่น ช่องเซอร์วิส โถงบันได */}
+                  {renderOpeningsEditor('🕳️ หักช่องเปิดฝ้า / ช่องเซอร์วิส / โถงบันได (กว้าง × ยาว × จำนวน)')}
+
+                  {/* ตัวเลือกทาสีฝ้าเพดาน */}
+                  <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-violet-200 dark:border-violet-800 space-y-2">
+                    <label className="flex items-center justify-between cursor-pointer">
+                      <span className="flex items-center gap-2 font-bold text-violet-800 dark:text-violet-300 text-xs">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(rebarForm.includeCeilingPaint)}
+                          onChange={(e) => setRebarForm({ ...rebarForm, includeCeilingPaint: e.target.checked })}
+                          className="rounded text-violet-600 w-4 h-4"
+                        />
+                        <span>🎨 คิดปริมาณสีทาฝ้าเพดานด้วย (รองพื้น + ทับหน้า)</span>
+                      </span>
+                      {rebarForm.includeCeilingPaint && (
+                        <span className="text-[11px] font-bold text-violet-600 dark:text-violet-400">
+                          {currentCalc.ceilingTotalPaintGallons || 0} แกลลอน ({currentCalc.ceilingTotalPaintBuckets || 0} ถัง)
+                        </span>
+                      )}
+                    </label>
+                    {rebarForm.includeCeilingPaint && (
+                      <div className="grid grid-cols-2 gap-2 pt-1">
+                        <div>
+                          <label className="block text-[10px] font-semibold mb-1 text-slate-500">สีรองพื้น (เที่ยว)</label>
+                          <select
+                            value={rebarForm.ceilingPrimerCoats ?? 1}
+                            onChange={(e) => setRebarForm({ ...rebarForm, ceilingPrimerCoats: Number(e.target.value) })}
+                            className="w-full px-2.5 py-1.5 rounded-xl border border-violet-200 dark:border-violet-800 bg-white dark:bg-slate-800 font-bold text-center"
+                          >
+                            <option value={0}>0 (ไม่ทา)</option>
+                            <option value={1}>1 เที่ยว</option>
+                            <option value={2}>2 เที่ยว</option>
+                          </select>
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold mb-1 text-slate-500">สีทับหน้าฝ้า (เที่ยว)</label>
+                          <select
+                            value={rebarForm.ceilingPaintCoats ?? 2}
+                            onChange={(e) => setRebarForm({ ...rebarForm, ceilingPaintCoats: Number(e.target.value) })}
+                            className="w-full px-2.5 py-1.5 rounded-xl border border-violet-200 dark:border-violet-800 bg-white dark:bg-slate-800 font-bold text-center"
+                          >
+                            <option value={1}>1 เที่ยว</option>
+                            <option value={2}>2 เที่ยว</option>
+                            <option value={3}>3 เที่ยว</option>
+                          </select>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* ========================================================
+                  หมวด 1.10: งานคิดเป็นตารางเมตร (ผนัง / ฝ้า / ทาสี / พื้น) — ข้อ 2!
+                 ======================================================== */}
+              {rebarForm.materialCategory === 'area_sqm' && (
+                <div className="space-y-3.5 p-3.5 rounded-2xl bg-indigo-50/50 dark:bg-indigo-950/20 border border-indigo-200 dark:border-indigo-900/50">
+                  <div className="flex items-center justify-between flex-wrap gap-1">
+                    <span className="font-bold text-indigo-900 dark:text-indigo-300 text-xs flex items-center gap-1.5">
+                      📐 หมวดงานคิดเป็นตารางเมตร (ผนัง / ฝ้า / ทาสี / พื้น — หักช่องเปิดประตู-หน้าต่าง)
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-bold">
+                      พื้นที่สุทธิ: {currentCalc.netAreaSqm || 0} ตร.ม.
+                    </span>
+                  </div>
+
+                  {/* เลือกประเภทงาน ตร.ม. */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                    {AREA_WORK_TYPES.map(wt => {
+                      const isSel = (rebarForm.areaWorkType || 'wall_sqm') === wt.value;
+                      return (
+                        <button
+                          key={wt.value}
+                          type="button"
+                          onClick={() => setRebarForm({
+                            ...rebarForm,
+                            areaWorkType: wt.value,
+                            areaSides: wt.defaultSides || 1
+                          })}
+                          className={`p-2 rounded-xl text-[11px] font-bold border text-left transition-all ${
+                            isSel
+                              ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                              : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-indigo-200 dark:border-indigo-800 hover:border-indigo-400'
+                          }`}
+                        >
+                          {wt.shortLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* มิติพื้นที่: กว้าง × สูง/ยาว × จำนวน × 1หรือ2ด้าน + เผื่อ % */}
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-semibold mb-1 text-slate-700 dark:text-slate-300">
+                        กว้าง / ยาว (ม.)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0.1"
+                        required
+                        value={rebarForm.areaWidth || ''}
+                        onChange={(e) => setRebarForm({ ...rebarForm, areaWidth: Number(e.target.value) })}
+                        placeholder="4.00"
+                        className="w-full px-2.5 py-2 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-900 font-bold text-center"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold mb-1 text-slate-700 dark:text-slate-300">
+                        สูง / ลึก (ม.)
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0.1"
+                        required
+                        value={rebarForm.areaHeight || ''}
+                        onChange={(e) => setRebarForm({ ...rebarForm, areaHeight: Number(e.target.value) })}
+                        placeholder="3.00"
+                        className="w-full px-2.5 py-2 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-900 font-bold text-center"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold mb-1 text-slate-700 dark:text-slate-300">
+                        จำนวนแผง/ห้อง
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        required
+                        value={rebarForm.quantity || 1}
+                        onChange={(e) => setRebarForm({ ...rebarForm, quantity: Math.max(1, parseInt(e.target.value) || 1) })}
+                        className="w-full px-2.5 py-2 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-900 font-bold text-center"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold mb-1 text-slate-700 dark:text-slate-300">
+                        จำนวนด้าน
+                      </label>
+                      <select
+                        value={rebarForm.areaSides || 1}
+                        onChange={(e) => setRebarForm({ ...rebarForm, areaSides: Number(e.target.value) })}
+                        className="w-full px-2 py-2 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-900 font-bold text-center"
+                      >
+                        <option value={1}>1 ด้าน</option>
+                        <option value={2}>2 ด้าน</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-semibold mb-1 text-slate-700 dark:text-slate-300">
+                        เผื่อ BOQ (%)
+                      </label>
+                      <input
+                        type="number"
+                        step="1"
+                        min="0"
+                        max="25"
+                        value={rebarForm.areaWastePercent ?? 0}
+                        onChange={(e) => setRebarForm({ ...rebarForm, areaWastePercent: Math.max(0, Number(e.target.value)) })}
+                        className="w-full px-2.5 py-2 rounded-xl border border-indigo-200 dark:border-indigo-800 bg-white dark:bg-slate-900 font-bold text-center"
+                      />
+                    </div>
+                  </div>
+
+                  {/* หักช่องเปิดประตู / หน้าต่าง กว้าง × สูง × จำนวน */}
+                  {renderOpeningsEditor('🚪 หักช่องเปิดประตู / หน้าต่าง (กว้าง × สูง × จำนวน)')}
                 </div>
               )}
 
@@ -6736,7 +7931,7 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
               )}
 
               {/* ความยาวที่ตัดใช้ และ จำนวนท่อน (สำหรับหมวดตัดเชิงเส้น) */}
-              {rebarForm.materialCategory !== 'plate' && rebarForm.materialCategory !== 'concrete' && rebarForm.materialCategory !== 'wall_finish' && !(rebarForm.materialCategory === 'pvc' && rebarForm.subCategory === 'fitting') && (
+              {!['plate', 'concrete', 'wall_finish', 'ceiling', 'area_sqm'].includes(rebarForm.materialCategory) && !(rebarForm.materialCategory === 'pvc' && rebarForm.subCategory === 'fitting') && (
                 <div className="space-y-3">
                   <div className="grid grid-cols-2 gap-3">
                     <div>
@@ -7457,6 +8652,34 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                         <span className="font-extrabold text-violet-700 dark:text-violet-300">รวม {currentCalc.totalPaintGallons} ก.ล. ({currentCalc.totalPaintBuckets5Gal} ถัง 5 ก.ล.)</span>
                       </div>
                     )}
+                  </div>
+                ) : rebarForm.materialCategory === 'ceiling' ? (
+                  <div className="space-y-1.5 text-[11px] text-slate-700 dark:text-slate-300">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-emerald-200/70 dark:border-emerald-800/60">
+                      <span>พื้นที่ฝ้าเต็ม: <b>{currentCalc.grossCeilingAreaSqm || 0} ตร.ม.</b> {Number(currentCalc.openingAreaSqm) > 0 ? `(หักช่องเปิด -${currentCalc.openingAreaSqm} ตร.ม.)` : ''}</span>
+                      <span className="font-extrabold text-teal-700 dark:text-teal-300">พื้นที่สุทธิ: {currentCalc.netCeilingAreaSqm || 0} ตร.ม.</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5 bg-teal-50/80 dark:bg-teal-950/30 p-2 rounded-xl border border-teal-200/80 dark:border-teal-800/60">
+                      <div>🧩 แผ่นฝ้า ({currentCalc.ceilingShortLabel}): <b className="text-teal-700 dark:text-teal-300">{Number(currentCalc.boardQty || 0).toLocaleString()} {currentCalc.boardUnit || 'แผ่น'}</b></div>
+                      <div>📏 {currentCalc.frameLabel}: <b>{currentCalc.frameBars || 0} เส้น</b></div>
+                      <div>📐 {currentCalc.wallAngleLabel}: <b>{currentCalc.wallAngleBars || 0} เส้น</b></div>
+                      <div>🔩 สกรูยิงฝ้า: <b>{Number(currentCalc.screwQty || 0).toLocaleString()} ตัว</b>{currentCalc.compoundKg > 0 ? ` • ปูนฉาบรอยต่อ ${currentCalc.compoundKg} กก.` : ''}</div>
+                    </div>
+                    {currentCalc.includeCeilingPaint && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 bg-violet-50/80 dark:bg-violet-950/30 px-2.5 py-1.5 rounded-xl border border-violet-200/80 dark:border-violet-800/60">
+                        <span>🎨 <b>สีทาฝ้าเพดาน:</b> รองพื้น <b>{currentCalc.ceilingPrimerGallons || 0} ก.ล.</b> • ทับหน้า <b>{currentCalc.ceilingTopGallons || 0} ก.ล.</b></span>
+                        <span className="font-extrabold text-violet-700 dark:text-violet-300">รวม {currentCalc.ceilingTotalPaintGallons || 0} ก.ล. ({currentCalc.ceilingTotalPaintBuckets || 0} ถัง 5 ก.ล.)</span>
+                      </div>
+                    )}
+                  </div>
+                ) : rebarForm.materialCategory === 'area_sqm' ? (
+                  <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-700 dark:text-slate-300">
+                    <div>พื้นที่เต็ม ({currentCalc.areaSides || 1} ด้าน): <b>{currentCalc.grossAreaSqm || 0} ตร.ม.</b></div>
+                    <div>หักช่องเปิดรวม: <b className="text-rose-600">{currentCalc.totalDeductAreaSqm > 0 ? `-${currentCalc.totalDeductAreaSqm} ตร.ม.` : '0 ตร.ม.'}</b></div>
+                    <div className="col-span-2 bg-indigo-50 dark:bg-indigo-950/40 p-2 rounded-xl border border-indigo-200 dark:border-indigo-800 flex items-center justify-between flex-wrap gap-2">
+                      <span>พื้นที่สุทธิ: <b className="text-indigo-700 dark:text-indigo-300 text-sm font-extrabold">{currentCalc.netAreaSqm || 0} ตร.ม.</b></span>
+                      <span>รวมเผื่อ ({currentCalc.areaWastePercent || 0}%): <b className="text-emerald-700 dark:text-emerald-300 text-sm font-extrabold">{currentCalc.totalAreaSqm || 0} ตร.ม.</b></span>
+                    </div>
                   </div>
                 ) : rebarForm.materialCategory === 'plate' ? (
                   <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-700 dark:text-slate-300">

@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs';
-import { getUnitWeight, calculateWallFinishTakeoff } from './steelStandards.js';
+import { getUnitWeight, calculateWallFinishTakeoff, calculateCeilingTakeoff, calculateAreaSqmTakeoff } from './steelStandards.js';
 
 // ========================================================
 // Professional Styled Excel Exporter (Matches Web UI 100%)
@@ -690,7 +690,7 @@ export async function buildBbsWorkbookBuffer(allItems, allOffcuts = [], options 
         sourceTexts.push(`← จากเศษ: ${item.reusedSourceLabel.trim()}`);
       }
     }
-    const wallSummaryText = item.materialCategory === 'wall_finish'
+    const specialSummaryText = item.materialCategory === 'wall_finish'
       ? (() => {
           const wf = calculateWallFinishTakeoff(item);
           const parts = [];
@@ -699,8 +699,23 @@ export async function buildBbsWorkbookBuffer(allItems, allOffcuts = [], options 
           if (wf.includePaint) parts.push(`🎨 ทาสี${wf.paintSides}ด้าน ${wf.paintAreaSqm} ตร.ม. (${wf.totalPaintGallons} ก.ล.)`);
           return parts.join('\n');
         })()
-      : '';
-    const linkColText = wallSummaryText || [...sourceTexts, ...consumerTexts].join('\n') || (item.usedFor || item.note || '-');
+      : item.materialCategory === 'ceiling'
+        ? (() => {
+            const cf = calculateCeilingTakeoff(item);
+            const parts = [
+              `🏠 ${cf.ceilingShortLabel}: ${cf.boardQty.toLocaleString()} ${cf.boardUnit}`,
+              `โครงคร่าว ${cf.frameBars} เส้น • ฉากริม ${cf.wallAngleBars} เส้น`
+            ];
+            if (cf.includeCeilingPaint && cf.ceilingTotalPaintGallons > 0) parts.push(`🎨 ทาสีฝ้า ${cf.ceilingTotalPaintGallons} ก.ล.`);
+            return parts.join('\n');
+          })()
+        : item.materialCategory === 'area_sqm'
+          ? (() => {
+              const af = calculateAreaSqmTakeoff(item);
+              return `📐 ${af.areaWorkShortLabel}: สุทธิ ${af.netAreaSqm} ตร.ม.${af.areaWastePercent > 0 ? ` (รวมเผื่อ ${af.totalAreaSqm} ตร.ม.)` : ''}`;
+            })()
+          : '';
+    const linkColText = specialSummaryText || [...sourceTexts, ...consumerTexts].join('\n') || (item.usedFor || item.note || '-');
 
     // สเปกความยาว / แหล่งตัด
     let specText = `เส้นมาตรฐาน ${stdLen}m`;
@@ -710,6 +725,10 @@ export async function buildBbsWorkbookBuffer(allItems, allOffcuts = [], options 
       specText = `คอนกรีต ${item.concreteStrength || '240 ksc'} (${item.totalVolume || 0} คิว)`;
     } else if (item.materialCategory === 'wall_finish') {
       specText = `🧱 ผนัง ${item.wallLength || 4}×${item.wallHeight || 3} ม. (สุทธิ ${item.netWallAreaSqm || 0} ตร.ม.)${Number(item.openingAreaSqm) > 0 ? ` หักช่องเปิด -${item.openingAreaSqm}` : ''}`;
+    } else if (item.materialCategory === 'ceiling') {
+      specText = `🏠 ฝ้า ${item.ceilingWidth || 4}×${item.ceilingLength || 4} ม. (สุทธิ ${item.netCeilingAreaSqm || 0} ตร.ม.)${Number(item.openingAreaSqm) > 0 ? ` หักช่องเปิด -${item.openingAreaSqm}` : ''}`;
+    } else if (item.materialCategory === 'area_sqm') {
+      specText = `📐 ${item.areaWidth || 4}×${item.areaHeight || 3} ม.${Number(item.areaSides) > 1 ? ` (${item.areaSides} ด้าน)` : ''} สุทธิ ${item.netAreaSqm || 0} ตร.ม.`;
     } else if (item.isComboSecondary) {
       specText = `🔗 ตัดผสมเส้น ${stdLen}m (0 เส้นใหม่)`;
     } else if (item.isReusedOffcut) {
@@ -916,7 +935,7 @@ export async function buildBbsWorkbookBuffer(allItems, allOffcuts = [], options 
   });
 
   const summaryMap = {};
-  allItems.filter(it => it.materialCategory !== 'wall_finish' && it.materialCategory !== 'concrete').forEach(it => {
+  allItems.filter(it => !['wall_finish', 'concrete', 'ceiling', 'area_sqm'].includes(it.materialCategory)).forEach(it => {
     const type = (it.rebarType || it.barType || 'DB20').toUpperCase().trim();
     const unitW = Number(it.unitWeight || it.weightPerMeter) || getUnitWeight(type, 2.47);
     if (!summaryMap[type]) {
@@ -1095,7 +1114,7 @@ export async function buildBbsWorkbookBuffer(allItems, allOffcuts = [], options 
   );
 
   const groupMap = {};
-  allItems.filter(it => it.materialCategory !== 'wall_finish' && it.materialCategory !== 'concrete').forEach(it => {
+  allItems.filter(it => !['wall_finish', 'concrete', 'ceiling', 'area_sqm'].includes(it.materialCategory)).forEach(it => {
     const grp = (it.group || it.category || 'งานโครงสร้างทั่วไป').trim();
     if (!groupMap[grp]) groupMap[grp] = [];
     groupMap[grp].push(it);
@@ -1348,6 +1367,219 @@ export async function buildBbsWorkbookBuffer(allItems, allOffcuts = [], options 
       { width: 15 }, { width: 16 }, { width: 20 }, { width: 16 },
       { width: 13 }, { width: 15 }, { width: 13 }, { width: 15 },
       { width: 14 }, { width: 14 }
+    ];
+  }
+
+  // ──────────────────────────────────────────────────────
+  // SHEET 6: สรุปงานฝ้าเพดาน (แสดงอัตโนมัติเมื่อมีรายการ ceiling)
+  // ──────────────────────────────────────────────────────
+  const ceilingItems = allItems.filter(it => it.materialCategory === 'ceiling');
+  if (ceilingItems.length > 0) {
+    const ws6 = wb.addWorksheet('สรุปงานฝ้าเพดาน', {
+      views: [{ state: 'frozen', ySplit: 5 }],
+      pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 }
+    });
+    const totalCols6 = 13;
+    applyBanner(
+      ws6,
+      totalCols6,
+      '🏠 รายการถอดปริมาณงานฝ้าเพดาน (Ceiling Takeoff BOQ)',
+      `จำนวน ${ceilingItems.length} รายการ | แผ่นฝ้า โครงคร่าว ฉากริม สกรู ปูนฉาบรอยต่อ และสีทาฝ้า (รวมเผื่อตัดเศษ)`,
+      COLORS.tealDark
+    );
+
+    const headers6 = [
+      'ลำดับ', 'หมวดงาน', 'ชื่อห้อง / แนวฝ้า', 'ชนิดฝ้าเพดาน', 'ขนาด (ก×ย ม.)',
+      'จำนวน (ห้อง)', 'หักช่องเปิด (ตร.ม.)', 'พื้นที่สุทธิ (ตร.ม.)', 'แผ่นฝ้า (แผ่น/เส้น)',
+      'โครงคร่าว (เส้น)', 'ฉากริม (เส้น)', 'สกรู (ตัว)', 'สีทาฝ้ารวม (ก.ล.)'
+    ];
+    const hRow6 = ws6.getRow(5);
+    hRow6.height = 30;
+    headers6.forEach((h, i) => {
+      const cell = hRow6.getCell(i + 1);
+      cell.value = h;
+      cell.font = { name: FONT_NAME, size: 9.5, bold: true, color: { argb: COLORS.white } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: i === 7 ? COLORS.tealDark : COLORS.slateHeader } };
+      cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+      cell.border = THIN_BORDER;
+    });
+
+    const dataStart6 = 6;
+    let curRow6 = dataStart6;
+    ceilingItems.forEach((item, idx) => {
+      const cf = calculateCeilingTakeoff(item);
+      const row = ws6.getRow(curRow6);
+      row.height = 24;
+      const zebraBg = idx % 2 === 1 ? COLORS.slateZebra : COLORS.white;
+      const vals = [
+        idx + 1,
+        (item.group || item.category || 'งานฝ้าเพดาน').trim(),
+        (item.label || item.member || 'ฝ้าเพดาน').trim(),
+        cf.ceilingShortLabel,
+        `${cf.ceilingWidth} × ${cf.ceilingLength}`,
+        cf.quantity,
+        cf.openingAreaSqm,
+        cf.netCeilingAreaSqm,
+        cf.boardQty,
+        cf.frameBars,
+        cf.wallAngleBars,
+        cf.screwQty,
+        cf.includeCeilingPaint ? cf.ceilingTotalPaintGallons : 0
+      ];
+      vals.forEach((v, cIdx) => {
+        const cell = row.getCell(cIdx + 1);
+        cell.value = v;
+        cell.font = { name: FONT_NAME, size: 9.5, color: { argb: COLORS.textDark } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: zebraBg } };
+        cell.border = THIN_BORDER;
+        cell.alignment = { vertical: 'middle', horizontal: cIdx >= 5 ? 'right' : (cIdx === 0 || cIdx === 4 ? 'center' : 'left'), wrapText: true };
+      });
+      row.getCell(8).font = { name: FONT_NAME, size: 9.5, bold: true, color: { argb: COLORS.tealDark } };
+      row.getCell(7).numFmt = '#,##0.00';
+      row.getCell(8).numFmt = '#,##0.00';
+      row.getCell(9).numFmt = '#,##0';
+      row.getCell(10).numFmt = '#,##0';
+      row.getCell(11).numFmt = '#,##0';
+      row.getCell(12).numFmt = '#,##0';
+      row.getCell(13).numFmt = '#,##0.00';
+      curRow6++;
+    });
+
+    const dataEnd6 = curRow6 - 1;
+    const totRow6 = ws6.getRow(curRow6);
+    totRow6.height = 28;
+    ws6.mergeCells(curRow6, 1, curRow6, 5);
+    totRow6.getCell(1).value = 'รวมงานฝ้าเพดานทั้งหมด (GRAND TOTAL)';
+    totRow6.getCell(1).alignment = { vertical: 'middle', horizontal: 'right' };
+    totRow6.getCell(6).value = { formula: `SUM(F${dataStart6}:F${dataEnd6})` };
+    totRow6.getCell(7).value = { formula: `SUM(G${dataStart6}:G${dataEnd6})` };
+    totRow6.getCell(8).value = { formula: `SUM(H${dataStart6}:H${dataEnd6})` };
+    totRow6.getCell(9).value = { formula: `SUM(I${dataStart6}:I${dataEnd6})` };
+    totRow6.getCell(10).value = { formula: `SUM(J${dataStart6}:J${dataEnd6})` };
+    totRow6.getCell(11).value = { formula: `SUM(K${dataStart6}:K${dataEnd6})` };
+    totRow6.getCell(12).value = { formula: `SUM(L${dataStart6}:L${dataEnd6})` };
+    totRow6.getCell(13).value = { formula: `SUM(M${dataStart6}:M${dataEnd6})` };
+    for (let c = 1; c <= totalCols6; c++) {
+      const cell = totRow6.getCell(c);
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.tealLight } };
+      cell.font = { name: FONT_NAME, size: 10, bold: true, color: { argb: COLORS.tealDark } };
+      cell.border = TOTAL_BORDER;
+      if (c >= 6) cell.alignment = { vertical: 'middle', horizontal: 'right' };
+    }
+    totRow6.getCell(6).numFmt = '#,##0';
+    totRow6.getCell(7).numFmt = '#,##0.00';
+    totRow6.getCell(8).numFmt = '#,##0.00';
+    totRow6.getCell(9).numFmt = '#,##0';
+    totRow6.getCell(10).numFmt = '#,##0';
+    totRow6.getCell(11).numFmt = '#,##0';
+    totRow6.getCell(12).numFmt = '#,##0';
+    totRow6.getCell(13).numFmt = '#,##0.00';
+
+    ws6.columns = [
+      { width: 8 }, { width: 24 }, { width: 26 }, { width: 22 }, { width: 14 },
+      { width: 12 }, { width: 15 }, { width: 16 }, { width: 15 },
+      { width: 14 }, { width: 13 }, { width: 12 }, { width: 15 }
+    ];
+  }
+
+  // ──────────────────────────────────────────────────────
+  // SHEET 7: สรุปงานคิดเป็นตารางเมตร (แสดงอัตโนมัติเมื่อมีรายการ area_sqm)
+  // ──────────────────────────────────────────────────────
+  const areaSqmItems = allItems.filter(it => it.materialCategory === 'area_sqm');
+  if (areaSqmItems.length > 0) {
+    const ws7 = wb.addWorksheet('สรุปงานตารางเมตร', {
+      views: [{ state: 'frozen', ySplit: 5 }],
+      pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 }
+    });
+    const totalCols7 = 11;
+    applyBanner(
+      ws7,
+      totalCols7,
+      '📐 รายการถอดปริมาณงานคิดเป็นตารางเมตร (ผนัง / ฝ้า / ทาสี / พื้น)',
+      `จำนวน ${areaSqmItems.length} รายการ | แสดงพื้นที่เต็ม หักช่องเปิดประตู-หน้าต่าง พื้นที่สุทธิ และพื้นที่รวมเผื่อ BOQ`,
+      COLORS.indigoDark
+    );
+
+    const headers7 = [
+      'ลำดับ', 'หมวดงาน', 'ชื่อรายการ', 'ประเภทงาน', 'ขนาด (ก×ส ม.)',
+      'จำนวน×ด้าน', 'พื้นที่เต็ม (ตร.ม.)', 'หักช่องเปิด (ตร.ม.)', 'พื้นที่สุทธิ (ตร.ม.)',
+      'เผื่อ (%)', 'รวมสั่ง/BOQ (ตร.ม.)'
+    ];
+    const hRow7 = ws7.getRow(5);
+    hRow7.height = 30;
+    headers7.forEach((h, i) => {
+      const cell = hRow7.getCell(i + 1);
+      cell.value = h;
+      cell.font = { name: FONT_NAME, size: 9.5, bold: true, color: { argb: COLORS.white } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: i === 10 ? COLORS.indigoDark : COLORS.slateHeader } };
+      cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+      cell.border = THIN_BORDER;
+    });
+
+    const dataStart7 = 6;
+    let curRow7 = dataStart7;
+    areaSqmItems.forEach((item, idx) => {
+      const af = calculateAreaSqmTakeoff(item);
+      const row = ws7.getRow(curRow7);
+      row.height = 24;
+      const zebraBg = idx % 2 === 1 ? COLORS.slateZebra : COLORS.white;
+      const vals = [
+        idx + 1,
+        (item.group || item.category || 'งานตารางเมตร').trim(),
+        (item.label || item.member || 'รายการพื้นที่').trim(),
+        af.areaWorkShortLabel,
+        `${af.areaWidth} × ${af.areaHeight}`,
+        `${af.quantity} × ${af.areaSides} ด้าน`,
+        af.grossAreaSqm,
+        af.totalDeductAreaSqm,
+        af.netAreaSqm,
+        af.areaWastePercent,
+        af.totalAreaSqm
+      ];
+      vals.forEach((v, cIdx) => {
+        const cell = row.getCell(cIdx + 1);
+        cell.value = v;
+        cell.font = { name: FONT_NAME, size: 9.5, color: { argb: COLORS.textDark } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: zebraBg } };
+        cell.border = THIN_BORDER;
+        cell.alignment = { vertical: 'middle', horizontal: cIdx >= 6 ? 'right' : (cIdx === 0 || cIdx === 4 || cIdx === 5 ? 'center' : 'left'), wrapText: true };
+      });
+      row.getCell(11).font = { name: FONT_NAME, size: 9.5, bold: true, color: { argb: COLORS.indigoDark } };
+      row.getCell(7).numFmt = '#,##0.00';
+      row.getCell(8).numFmt = '#,##0.00';
+      row.getCell(9).numFmt = '#,##0.00';
+      row.getCell(10).numFmt = '0.0"%"';
+      row.getCell(11).numFmt = '#,##0.00';
+      curRow7++;
+    });
+
+    const dataEnd7 = curRow7 - 1;
+    const totRow7 = ws7.getRow(curRow7);
+    totRow7.height = 28;
+    ws7.mergeCells(curRow7, 1, curRow7, 6);
+    totRow7.getCell(1).value = 'รวมพื้นที่ทั้งหมด (GRAND TOTAL)';
+    totRow7.getCell(1).alignment = { vertical: 'middle', horizontal: 'right' };
+    totRow7.getCell(7).value = { formula: `SUM(G${dataStart7}:G${dataEnd7})` };
+    totRow7.getCell(8).value = { formula: `SUM(H${dataStart7}:H${dataEnd7})` };
+    totRow7.getCell(9).value = { formula: `SUM(I${dataStart7}:I${dataEnd7})` };
+    totRow7.getCell(10).value = '-';
+    totRow7.getCell(11).value = { formula: `SUM(K${dataStart7}:K${dataEnd7})` };
+    for (let c = 1; c <= totalCols7; c++) {
+      const cell = totRow7.getCell(c);
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.indigoLight } };
+      cell.font = { name: FONT_NAME, size: 10, bold: true, color: { argb: COLORS.indigoDark } };
+      cell.border = TOTAL_BORDER;
+      if (c >= 7 && c !== 10) cell.alignment = { vertical: 'middle', horizontal: 'right' };
+      if (c === 10) cell.alignment = { vertical: 'middle', horizontal: 'center' };
+    }
+    totRow7.getCell(7).numFmt = '#,##0.00';
+    totRow7.getCell(8).numFmt = '#,##0.00';
+    totRow7.getCell(9).numFmt = '#,##0.00';
+    totRow7.getCell(11).numFmt = '#,##0.00';
+
+    ws7.columns = [
+      { width: 8 }, { width: 24 }, { width: 28 }, { width: 20 }, { width: 14 },
+      { width: 13 }, { width: 16 }, { width: 16 }, { width: 16 }, { width: 11 }, { width: 18 }
     ];
   }
 

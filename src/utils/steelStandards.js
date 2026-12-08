@@ -758,11 +758,45 @@ export const WALL_PAINT_TYPES = [
   }
 ];
 
+export function sumOpeningItemsArea(openingItems = [], fallbackArea = 0) {
+  if (Array.isArray(openingItems) && openingItems.length > 0) {
+    const total = openingItems.reduce((sum, op) => {
+      const w = Math.max(0, Number(op?.width) || 0);
+      const h = Math.max(0, Number(op?.height) || 0);
+      const q = Math.max(0, parseInt(op?.qty ?? op?.quantity) || 0);
+      return sum + (w * h * q);
+    }, 0);
+    return Number(total.toFixed(2));
+  }
+  return Math.max(0, Number(fallbackArea) || 0);
+}
+
+export function normalizeOpeningItems(openingItems = []) {
+  if (!Array.isArray(openingItems)) return [];
+  return openingItems
+    .map((op, idx) => {
+      const width = Math.max(0, Number(op?.width) || 0);
+      const height = Math.max(0, Number(op?.height) || 0);
+      const qty = Math.max(0, parseInt(op?.qty ?? op?.quantity) || 0);
+      return {
+        id: op?.id || `op-${idx + 1}`,
+        kind: op?.kind || 'opening', // 'door' | 'window' | 'opening'
+        label: String(op?.label || (op?.kind === 'door' ? 'ประตู' : op?.kind === 'window' ? 'หน้าต่าง' : 'ช่องเปิด')).trim(),
+        width,
+        height,
+        qty,
+        areaSqm: Number((width * height * qty).toFixed(2))
+      };
+    })
+    .filter(op => op.width > 0 || op.height > 0 || op.qty > 0);
+}
+
 export function calculateWallFinishTakeoff(data = {}) {
   const wallLength = Math.max(0.01, Number(data.wallLength) || 4.0);
   const wallHeight = Math.max(0.01, Number(data.wallHeight) || 3.0);
   const quantity = Math.max(1, parseInt(data.quantity) || 1);
-  const openingAreaSqm = Math.max(0, Number(data.openingAreaSqm) || 0);
+  const openingItems = normalizeOpeningItems(data.openingItems);
+  const openingAreaSqm = sumOpeningItemsArea(openingItems, data.openingAreaSqm);
 
   const grossWallAreaSqm = Number((wallLength * wallHeight * quantity).toFixed(2));
   const netWallAreaSqm = Number(Math.max(0, grossWallAreaSqm - openingAreaSqm).toFixed(2));
@@ -829,6 +863,7 @@ export function calculateWallFinishTakeoff(data = {}) {
     wallLength,
     wallHeight,
     quantity,
+    openingItems,
     openingAreaSqm,
     grossWallAreaSqm,
     netWallAreaSqm,
@@ -870,6 +905,214 @@ export function calculateWallFinishTakeoff(data = {}) {
     primerBuckets5Gal,
     topCoatBuckets5Gal,
     totalPaintBuckets5Gal,
+    summaryTag
+  };
+}
+
+// ========================================================
+// มาตรฐานถอดปริมาณงานฝ้าเพดาน (Ceiling Takeoff — BOQ ไทย)
+// ========================================================
+export const CEILING_TYPES = [
+  {
+    value: 'gypsum_9mm_smooth',
+    label: 'ฝ้าฉาบเรียบ ยิปซัมบอร์ด 9 มม. (แผ่น 1.20×2.40 ม.)',
+    shortLabel: 'ฝ้าฉาบเรียบ 9มม.',
+    boardUnit: 'แผ่น',
+    boardsPerSqm: 0.35,
+    frameLabel: 'โครงซีลายน์ (C-Line 4 ม.)',
+    framePerSqm: 0.85,
+    wallAngleLabel: 'ฉากริมผนัง (2.4 ม.)',
+    wallAnglePerSqm: 0.35,
+    screwsPerSqm: 18,
+    compoundKgPerSqm: 0.45
+  },
+  {
+    value: 'gypsum_9mm_moisture',
+    label: 'ฝ้าฉาบเรียบ ยิปซัมกันชื้น 9 มม. ห้องน้ำ/ชายคา (1.20×2.40 ม.)',
+    shortLabel: 'ฝ้ายิปซัมกันชื้น 9มม.',
+    boardUnit: 'แผ่น',
+    boardsPerSqm: 0.35,
+    frameLabel: 'โครงซีลายน์ (C-Line 4 ม.)',
+    framePerSqm: 0.85,
+    wallAngleLabel: 'ฉากริมผนัง (2.4 ม.)',
+    wallAnglePerSqm: 0.35,
+    screwsPerSqm: 18,
+    compoundKgPerSqm: 0.45
+  },
+  {
+    value: 'smartboard_4_6mm',
+    label: 'ฝ้าฉาบเรียบ สมาร์ทบอร์ด/ไฟเบอร์ซีเมนต์ 4-6 มม. ภายนอก (1.20×2.40 ม.)',
+    shortLabel: 'ฝ้าสมาร์ทบอร์ด',
+    boardUnit: 'แผ่น',
+    boardsPerSqm: 0.35,
+    frameLabel: 'โครงซีลายน์/เหล็กกัลวาไนซ์ (4 ม.)',
+    framePerSqm: 0.90,
+    wallAngleLabel: 'ฉากริมผนัง (2.4 ม.)',
+    wallAnglePerSqm: 0.35,
+    screwsPerSqm: 20,
+    compoundKgPerSqm: 0.40
+  },
+  {
+    value: 'tbar_60x60',
+    label: 'ฝ้าทีบาร์ (T-Bar) แผ่น 60×60 ซม. (0.36 ตร.ม./แผ่น)',
+    shortLabel: 'ฝ้าทีบาร์ 60×60',
+    boardUnit: 'แผ่น',
+    boardsPerSqm: 2.78,
+    frameLabel: 'โครงทีบาร์ (เมนที+ซอยที เส้น)',
+    framePerSqm: 1.75,
+    wallAngleLabel: 'ฉากริมทีบาร์ (3.0 ม.)',
+    wallAnglePerSqm: 0.30,
+    screwsPerSqm: 4,
+    compoundKgPerSqm: 0
+  },
+  {
+    value: 'tbar_60x120',
+    label: 'ฝ้าทีบาร์ (T-Bar) แผ่น 60×120 ซม. (0.72 ตร.ม./แผ่น)',
+    shortLabel: 'ฝ้าทีบาร์ 60×120',
+    boardUnit: 'แผ่น',
+    boardsPerSqm: 1.39,
+    frameLabel: 'โครงทีบาร์ (เมนที+ซอยที เส้น)',
+    framePerSqm: 1.35,
+    wallAngleLabel: 'ฉากริมทีบาร์ (3.0 ม.)',
+    wallAnglePerSqm: 0.30,
+    screwsPerSqm: 4,
+    compoundKgPerSqm: 0
+  },
+  {
+    value: 'lath_wood_eave',
+    label: 'ฝ้าระแนงไม้เทียม / ฝ้าชายคาระบายอากาศ (หน้า 3" ยาว 3 ม.)',
+    shortLabel: 'ฝ้าระแนงไม้เทียม',
+    boardUnit: 'เส้น',
+    boardsPerSqm: 3.60,
+    frameLabel: 'โครงเหล็กกล่อง/ซีลายน์ (4 ม.)',
+    framePerSqm: 0.75,
+    wallAngleLabel: 'ขอบจบ/บัวริม (3.0 ม.)',
+    wallAnglePerSqm: 0.30,
+    screwsPerSqm: 22,
+    compoundKgPerSqm: 0
+  }
+];
+
+export function calculateCeilingTakeoff(data = {}) {
+  const ceilingWidth = Math.max(0.01, Number(data.ceilingWidth) || 4.0);
+  const ceilingLength = Math.max(0.01, Number(data.ceilingLength) || 4.0);
+  const quantity = Math.max(1, parseInt(data.quantity) || 1);
+  const openingItems = normalizeOpeningItems(data.openingItems);
+  const openingAreaSqm = sumOpeningItemsArea(openingItems, data.openingAreaSqm);
+
+  const grossCeilingAreaSqm = Number((ceilingWidth * ceilingLength * quantity).toFixed(2));
+  const netCeilingAreaSqm = Number(Math.max(0, grossCeilingAreaSqm - openingAreaSqm).toFixed(2));
+
+  const spec = CEILING_TYPES.find(c => c.value === data.ceilingType) || CEILING_TYPES[0];
+  const ceilingWastePercent = Math.max(0, Number(data.ceilingWastePercent !== undefined ? data.ceilingWastePercent : 5));
+  const factor = 1 + (ceilingWastePercent / 100);
+
+  const totalCeilingAreaWithWaste = Number((netCeilingAreaSqm * factor).toFixed(2));
+  const boardQty = netCeilingAreaSqm > 0 ? Math.ceil(netCeilingAreaSqm * spec.boardsPerSqm * factor) : 0;
+  const frameBars = netCeilingAreaSqm > 0 ? Math.ceil(netCeilingAreaSqm * spec.framePerSqm * factor) : 0;
+  const wallAngleBars = netCeilingAreaSqm > 0 ? Math.ceil(netCeilingAreaSqm * spec.wallAnglePerSqm * factor) : 0;
+  const screwQty = netCeilingAreaSqm > 0 ? Math.ceil(netCeilingAreaSqm * spec.screwsPerSqm * factor) : 0;
+  const compoundKg = (netCeilingAreaSqm > 0 && spec.compoundKgPerSqm > 0)
+    ? Number((netCeilingAreaSqm * spec.compoundKgPerSqm * factor).toFixed(2))
+    : 0;
+
+  // งานทาสีฝ้าเพดาน (เปิด/ปิดได้)
+  const includeCeilingPaint = data.includeCeilingPaint !== undefined ? Boolean(data.includeCeilingPaint) : true;
+  const ceilingPaintCoats = data.ceilingPaintCoats !== undefined && data.ceilingPaintCoats !== ''
+    ? Math.max(1, parseInt(data.ceilingPaintCoats) || 2)
+    : 2;
+  const ceilingPrimerCoats = data.ceilingPrimerCoats !== undefined && data.ceilingPrimerCoats !== ''
+    ? Math.max(0, parseInt(data.ceilingPrimerCoats) || 0)
+    : 1;
+  const ceilingPrimerGallons = (includeCeilingPaint && netCeilingAreaSqm > 0 && ceilingPrimerCoats > 0)
+    ? Number(((netCeilingAreaSqm * ceilingPrimerCoats / 35) * factor).toFixed(2))
+    : 0;
+  const ceilingTopGallons = (includeCeilingPaint && netCeilingAreaSqm > 0 && ceilingPaintCoats > 0)
+    ? Number(((netCeilingAreaSqm * ceilingPaintCoats / 35) * factor).toFixed(2))
+    : 0;
+  const ceilingTotalPaintGallons = Number((ceilingPrimerGallons + ceilingTopGallons).toFixed(2));
+  const ceilingTotalPaintBuckets = Number((ceilingTotalPaintGallons / 5).toFixed(2));
+
+  const summaryTag = includeCeilingPaint ? `${spec.shortLabel} + ทาสี` : spec.shortLabel;
+
+  return {
+    ceilingWidth,
+    ceilingLength,
+    quantity,
+    openingItems,
+    openingAreaSqm,
+    grossCeilingAreaSqm,
+    netCeilingAreaSqm,
+    totalCeilingAreaWithWaste,
+    ceilingType: spec.value,
+    ceilingLabel: spec.label,
+    ceilingShortLabel: spec.shortLabel,
+    ceilingWastePercent,
+    boardUnit: spec.boardUnit,
+    boardQty,
+    frameLabel: spec.frameLabel,
+    frameBars,
+    wallAngleLabel: spec.wallAngleLabel,
+    wallAngleBars,
+    screwQty,
+    compoundKg,
+    includeCeilingPaint,
+    ceilingPrimerCoats,
+    ceilingPaintCoats,
+    ceilingPrimerGallons,
+    ceilingTopGallons,
+    ceilingTotalPaintGallons,
+    ceilingTotalPaintBuckets,
+    summaryTag
+  };
+}
+
+// ========================================================
+// มาตรฐานถอดปริมาณงานคิดเป็นตารางเมตร (ตร.ม.) — ผนัง / ฝ้า / ทาสี / พื้น
+// ========================================================
+export const AREA_WORK_TYPES = [
+  { value: 'wall_sqm', label: '🧱 งานผนัง (ตร.ม.) — ก่ออิฐ / ฉาบ / กรุผนัง', shortLabel: 'ผนัง (ตร.ม.)', defaultSides: 1 },
+  { value: 'ceiling_sqm', label: '🏠 งานฝ้าเพดาน (ตร.ม.) — ฉาบเรียบ / ทีบาร์ / ชายคา', shortLabel: 'ฝ้าเพดาน (ตร.ม.)', defaultSides: 1 },
+  { value: 'paint_sqm', label: '🎨 งานทาสี (ตร.ม.) — ทาสีผนัง / ฝ้า / กันซึม', shortLabel: 'ทาสี (ตร.ม.)', defaultSides: 2 },
+  { value: 'floor_sqm', label: '🪵 งานพื้น / กระเบื้อง / กันซึม (ตร.ม.)', shortLabel: 'พื้น/กระเบื้อง (ตร.ม.)', defaultSides: 1 }
+];
+
+export function calculateAreaSqmTakeoff(data = {}) {
+  const areaWorkType = AREA_WORK_TYPES.find(a => a.value === data.areaWorkType) || AREA_WORK_TYPES[0];
+  const areaWidth = Math.max(0.01, Number(data.areaWidth) || 4.0);
+  const areaHeight = Math.max(0.01, Number(data.areaHeight) || 3.0);
+  const quantity = Math.max(1, parseInt(data.quantity) || 1);
+  const areaSides = Math.max(1, Math.min(2, parseInt(data.areaSides) || areaWorkType.defaultSides || 1));
+  const openingItems = normalizeOpeningItems(data.openingItems);
+  const openingAreaSqm = sumOpeningItemsArea(openingItems, data.openingAreaSqm);
+  const areaWastePercent = Math.max(0, Number(data.areaWastePercent !== undefined ? data.areaWastePercent : 0));
+
+  const singleSideGross = Number((areaWidth * areaHeight * quantity).toFixed(2));
+  const singleSideNet = Number(Math.max(0, singleSideGross - openingAreaSqm).toFixed(2));
+  const grossAreaSqm = Number((singleSideGross * areaSides).toFixed(2));
+  const totalDeductAreaSqm = Number((openingAreaSqm * areaSides).toFixed(2));
+  const netAreaSqm = Number((singleSideNet * areaSides).toFixed(2));
+  const wasteAreaSqm = Number((netAreaSqm * (areaWastePercent / 100)).toFixed(2));
+  const totalAreaSqm = Number((netAreaSqm + wasteAreaSqm).toFixed(2));
+
+  const summaryTag = areaSides > 1 ? `${areaWorkType.shortLabel} (${areaSides} ด้าน)` : areaWorkType.shortLabel;
+
+  return {
+    areaWorkType: areaWorkType.value,
+    areaWorkLabel: areaWorkType.label,
+    areaWorkShortLabel: areaWorkType.shortLabel,
+    areaWidth,
+    areaHeight,
+    quantity,
+    areaSides,
+    openingItems,
+    openingAreaSqm,
+    totalDeductAreaSqm,
+    grossAreaSqm,
+    netAreaSqm,
+    areaWastePercent,
+    wasteAreaSqm,
+    totalAreaSqm,
     summaryTag
   };
 }
