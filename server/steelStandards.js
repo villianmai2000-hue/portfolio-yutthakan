@@ -551,3 +551,302 @@ export const CONCRETE_STRENGTHS = [
   { value: '350 ksc', label: '350 ksc (ทรงกระบอก) / 400 ksc (ลูกบาศก์)', desc: 'งานถนน พื้นโรงงาน' },
   { value: '400 ksc', label: '400 ksc (ทรงกระบอก) / 450 ksc (ลูกบาศก์) - งานพิเศษ', desc: 'โครงสร้างกำลังอัดสูง' }
 ];
+
+// ========================================================
+// มาตรฐานถอดปริมาณงานผนังก่ออิฐ - งานฉาบปูน - งานทาสี (BOQ ไทย)
+// ========================================================
+export const WALL_BRICK_TYPES = [
+  {
+    value: 'red_brick_2hole',
+    label: 'อิฐมอญแดง 2 รู ก่อครึ่งแผ่น (6.5×14×3.5 ซม.)',
+    shortLabel: 'อิฐมอญ 2 รู',
+    unit: 'ก้อน',
+    piecesPerSqm: 135,
+    mortarBagsPerSqm: 0.65,
+    mortarLabel: 'ปูนก่อสำเร็จรูป (50 กก.)',
+    sandCumPerSqm: 0.030,
+    weightKgPerSqm: 180,
+    recommendedPlaster: 'plaster_general'
+  },
+  {
+    value: 'red_brick_4hole',
+    label: 'อิฐมอญใหญ่ มอก. 4 รู ก่อครึ่งแผ่น (6.5×15×5.5 ซม.)',
+    shortLabel: 'อิฐมอญใหญ่ 4 รู',
+    unit: 'ก้อน',
+    piecesPerSqm: 75,
+    mortarBagsPerSqm: 0.55,
+    mortarLabel: 'ปูนก่อสำเร็จรูป (50 กก.)',
+    sandCumPerSqm: 0.025,
+    weightKgPerSqm: 165,
+    recommendedPlaster: 'plaster_general'
+  },
+  {
+    value: 'red_brick_full',
+    label: 'อิฐมอญแดง ก่อเต็มแผ่น ผนังหนา 20 ซม.',
+    shortLabel: 'อิฐมอญเต็มแผ่น 20ซม.',
+    unit: 'ก้อน',
+    piecesPerSqm: 270,
+    mortarBagsPerSqm: 1.30,
+    mortarLabel: 'ปูนก่อสำเร็จรูป (50 กก.)',
+    sandCumPerSqm: 0.060,
+    weightKgPerSqm: 360,
+    recommendedPlaster: 'plaster_general'
+  },
+  {
+    value: 'concrete_block_7',
+    label: 'อิฐบล็อก มอก. หนา 7 ซม. (19×39×7 ซม.)',
+    shortLabel: 'อิฐบล็อก 7 ซม.',
+    unit: 'ก้อน',
+    piecesPerSqm: 12.5,
+    mortarBagsPerSqm: 0.30,
+    mortarLabel: 'ปูนก่อสำเร็จรูป (50 กก.)',
+    sandCumPerSqm: 0.015,
+    weightKgPerSqm: 130,
+    recommendedPlaster: 'plaster_general'
+  },
+  {
+    value: 'concrete_block_9',
+    label: 'อิฐบล็อก มอก. หนา 9 ซม. (19×39×9 ซม.)',
+    shortLabel: 'อิฐบล็อก 9 ซม.',
+    unit: 'ก้อน',
+    piecesPerSqm: 12.5,
+    mortarBagsPerSqm: 0.35,
+    mortarLabel: 'ปูนก่อสำเร็จรูป (50 กก.)',
+    sandCumPerSqm: 0.018,
+    weightKgPerSqm: 155,
+    recommendedPlaster: 'plaster_general'
+  },
+  {
+    value: 'aac_7_5',
+    label: 'อิฐมวลเบา หนา 7.5 ซม. (20×60×7.5 ซม. Q-CON / Superblock)',
+    shortLabel: 'อิฐมวลเบา 7.5 ซม.',
+    unit: 'ก้อน',
+    piecesPerSqm: 8.33,
+    mortarBagsPerSqm: 0.055,
+    mortarLabel: 'ปูนก่ออิฐมวลเบา (50 กก.)',
+    sandCumPerSqm: 0,
+    weightKgPerSqm: 65,
+    recommendedPlaster: 'plaster_aac'
+  },
+  {
+    value: 'aac_10',
+    label: 'อิฐมวลเบา หนา 10 ซม. (20×60×10 ซม.)',
+    shortLabel: 'อิฐมวลเบา 10 ซม.',
+    unit: 'ก้อน',
+    piecesPerSqm: 8.33,
+    mortarBagsPerSqm: 0.070,
+    mortarLabel: 'ปูนก่ออิฐมวลเบา (50 กก.)',
+    sandCumPerSqm: 0,
+    weightKgPerSqm: 85,
+    recommendedPlaster: 'plaster_aac'
+  },
+  {
+    value: 'aac_15',
+    label: 'อิฐมวลเบา หนา 15-20 ซม. (ผนังกันเสียง/กันไฟ)',
+    shortLabel: 'อิฐมวลเบา 15-20 ซม.',
+    unit: 'ก้อน',
+    piecesPerSqm: 8.33,
+    mortarBagsPerSqm: 0.100,
+    mortarLabel: 'ปูนก่ออิฐมวลเบา (50 กก.)',
+    sandCumPerSqm: 0,
+    weightKgPerSqm: 140,
+    recommendedPlaster: 'plaster_aac'
+  },
+  {
+    value: 'drywall_board',
+    label: 'ผนังเบา ยิปซัม/สมาร์ทบอร์ด 2 ด้าน (แผ่น 1.20×2.40 ม.)',
+    shortLabel: 'ผนังเบา 2 ด้าน',
+    unit: 'แผ่น',
+    piecesPerSqm: 0.70,
+    mortarBagsPerSqm: 0,
+    mortarLabel: 'ไม่ใช้ปูนก่อ',
+    sandCumPerSqm: 0,
+    weightKgPerSqm: 25,
+    recommendedPlaster: 'plaster_skim'
+  }
+];
+
+export const WALL_PLASTER_TYPES = [
+  {
+    value: 'plaster_general',
+    label: 'ปูนฉาบสำเร็จรูปทั่วไป (อิฐมอญ/อิฐบล็อก) ถุง 50 กก.',
+    shortLabel: 'ปูนฉาบสำเร็จรูป',
+    bagWeightKg: 50,
+    defaultThicknessCm: 1.5,
+    bagsPerSqm: 0.45,
+    sandCumPerSqm: 0
+  },
+  {
+    value: 'plaster_aac',
+    label: 'ปูนฉาบอิฐมวลเบา ถุง 50 กก. (ฉาบหนา 1.0 ซม.)',
+    shortLabel: 'ปูนฉาบมวลเบา',
+    bagWeightKg: 50,
+    defaultThicknessCm: 1.0,
+    bagsPerSqm: 0.33,
+    sandCumPerSqm: 0
+  },
+  {
+    value: 'plaster_cement_sand',
+    label: 'ปูนซีเมนต์ผสมทรายละเอียดหน้างาน (ปูนเสือ 50 กก. + ทราย)',
+    shortLabel: 'ปูนฉาบผสมทราย',
+    bagWeightKg: 50,
+    defaultThicknessCm: 1.5,
+    bagsPerSqm: 0.20,
+    sandCumPerSqm: 0.022
+  },
+  {
+    value: 'plaster_skim',
+    label: 'ปูนฉาบสกิมโค้ท (Skim Coat ฉาบบางเรียบ) ถุง 20 กก.',
+    shortLabel: 'สกิมโค้ท 20 กก.',
+    bagWeightKg: 20,
+    defaultThicknessCm: 0.2,
+    bagsPerSqm: 0.10,
+    sandCumPerSqm: 0
+  }
+];
+
+export const WALL_PAINT_TYPES = [
+  {
+    value: 'acrylic_interior',
+    label: 'สีน้ำอะคริลิค ภายใน (Interior) — ~35 ตร.ม./แกลลอน/เที่ยว',
+    shortLabel: 'สีน้ำภายใน',
+    primerSqmPerGallon: 35,
+    topSqmPerGallon: 35
+  },
+  {
+    value: 'acrylic_exterior',
+    label: 'สีน้ำอะคริลิค ภายนอก ทนแดดฝน (Exterior) — ~33 ตร.ม./แกลลอน/เที่ยว',
+    shortLabel: 'สีน้ำภายนอก',
+    primerSqmPerGallon: 33,
+    topSqmPerGallon: 33
+  },
+  {
+    value: 'acrylic_semigloss',
+    label: 'สีน้ำกึ่งเงา เช็ดล้างได้ (Semi-Gloss) — ~35 ตร.ม./แกลลอน/เที่ยว',
+    shortLabel: 'สีน้ำกึ่งเงา',
+    primerSqmPerGallon: 35,
+    topSqmPerGallon: 35
+  },
+  {
+    value: 'epoxy_moisture',
+    label: 'สีอีพ็อกซี่ / สีน้ำมันกันชื้น (บ่อ/โรงงาน/ห้องชื้น) — ~30 ตร.ม./แกลลอน/เที่ยว',
+    shortLabel: 'สีกันชื้น/อีพ็อกซี่',
+    primerSqmPerGallon: 30,
+    topSqmPerGallon: 30
+  }
+];
+
+export function calculateWallFinishTakeoff(data = {}) {
+  const wallLength = Math.max(0.01, Number(data.wallLength) || 4.0);
+  const wallHeight = Math.max(0.01, Number(data.wallHeight) || 3.0);
+  const quantity = Math.max(1, parseInt(data.quantity) || 1);
+  const openingAreaSqm = Math.max(0, Number(data.openingAreaSqm) || 0);
+
+  const grossWallAreaSqm = Number((wallLength * wallHeight * quantity).toFixed(2));
+  const netWallAreaSqm = Number(Math.max(0, grossWallAreaSqm - openingAreaSqm).toFixed(2));
+
+  const includeBrick = data.includeBrick !== undefined ? Boolean(data.includeBrick) : true;
+  const includePlaster = data.includePlaster !== undefined ? Boolean(data.includePlaster) : true;
+  const includePaint = data.includePaint !== undefined ? Boolean(data.includePaint) : true;
+
+  // 1) งานก่อผนัง
+  const brickSpec = WALL_BRICK_TYPES.find(b => b.value === data.brickType) || WALL_BRICK_TYPES[5];
+  const brickWastePercent = Math.max(0, Number(data.brickWastePercent !== undefined ? data.brickWastePercent : 5));
+  const brickAreaSqm = includeBrick ? netWallAreaSqm : 0;
+  const brickQty = (includeBrick && brickAreaSqm > 0)
+    ? Math.ceil(brickAreaSqm * brickSpec.piecesPerSqm * (1 + brickWastePercent / 100))
+    : 0;
+  const mortarCementBags = (includeBrick && brickAreaSqm > 0 && brickSpec.mortarBagsPerSqm > 0)
+    ? Number((brickAreaSqm * brickSpec.mortarBagsPerSqm * (1 + brickWastePercent / 100)).toFixed(2))
+    : 0;
+  const mortarSandCum = (includeBrick && brickAreaSqm > 0 && brickSpec.sandCumPerSqm > 0)
+    ? Number((brickAreaSqm * brickSpec.sandCumPerSqm * (1 + brickWastePercent / 100)).toFixed(3))
+    : 0;
+  const wallDeadLoadKg = Number((brickAreaSqm * (brickSpec.weightKgPerSqm || 150)).toFixed(1));
+
+  // 2) งานฉาบปูน
+  const plasterSpec = WALL_PLASTER_TYPES.find(p => p.value === data.plasterType) || WALL_PLASTER_TYPES[1];
+  const plasterSides = Math.max(1, Math.min(2, parseInt(data.plasterSides) || 2));
+  const plasterThicknessCm = Math.max(0.1, Number(data.plasterThicknessCm) || plasterSpec.defaultThicknessCm);
+  const plasterWastePercent = Math.max(0, Number(data.plasterWastePercent !== undefined ? data.plasterWastePercent : 5));
+  const plasterAreaSqm = includePlaster ? Number((netWallAreaSqm * plasterSides).toFixed(2)) : 0;
+  const thickFactor = plasterSpec.defaultThicknessCm > 0 ? (plasterThicknessCm / plasterSpec.defaultThicknessCm) : 1;
+  const plasterCementBags = (includePlaster && plasterAreaSqm > 0)
+    ? Number((plasterAreaSqm * plasterSpec.bagsPerSqm * thickFactor * (1 + plasterWastePercent / 100)).toFixed(2))
+    : 0;
+  const plasterSandCum = (includePlaster && plasterAreaSqm > 0 && plasterSpec.sandCumPerSqm > 0)
+    ? Number((plasterAreaSqm * plasterSpec.sandCumPerSqm * thickFactor * (1 + plasterWastePercent / 100)).toFixed(3))
+    : 0;
+
+  // 3) งานทาสี
+  const paintSpec = WALL_PAINT_TYPES.find(p => p.value === data.paintType) || WALL_PAINT_TYPES[0];
+  const paintSides = Math.max(1, Math.min(2, parseInt(data.paintSides) || 2));
+  const primerCoats = data.primerCoats !== undefined && data.primerCoats !== '' ? Math.max(0, parseInt(data.primerCoats) || 0) : 1;
+  const topCoats = data.topCoats !== undefined && data.topCoats !== '' ? Math.max(0, parseInt(data.topCoats) || 0) : 2;
+  const paintWastePercent = Math.max(0, Number(data.paintWastePercent !== undefined ? data.paintWastePercent : 5));
+  const paintAreaSqm = includePaint ? Number((netWallAreaSqm * paintSides).toFixed(2)) : 0;
+  const primerGallons = (includePaint && paintAreaSqm > 0 && primerCoats > 0)
+    ? Number(((paintAreaSqm * primerCoats / paintSpec.primerSqmPerGallon) * (1 + paintWastePercent / 100)).toFixed(2))
+    : 0;
+  const topCoatGallons = (includePaint && paintAreaSqm > 0 && topCoats > 0)
+    ? Number(((paintAreaSqm * topCoats / paintSpec.topSqmPerGallon) * (1 + paintWastePercent / 100)).toFixed(2))
+    : 0;
+  const totalPaintGallons = Number((primerGallons + topCoatGallons).toFixed(2));
+  const primerBuckets5Gal = primerGallons > 0 ? Number((primerGallons / 5).toFixed(2)) : 0;
+  const topCoatBuckets5Gal = topCoatGallons > 0 ? Number((topCoatGallons / 5).toFixed(2)) : 0;
+  const totalPaintBuckets5Gal = totalPaintGallons > 0 ? Number((totalPaintGallons / 5).toFixed(2)) : 0;
+
+  const workParts = [];
+  if (includeBrick) workParts.push(brickSpec.shortLabel);
+  if (includePlaster) workParts.push(`ฉาบ${plasterSides}ด้าน`);
+  if (includePaint) workParts.push(`สี${paintSides}ด้าน`);
+  const summaryTag = workParts.length > 0 ? workParts.join(' + ') : 'ผนังก่อ-ฉาบ-ทาสี';
+
+  return {
+    wallLength,
+    wallHeight,
+    quantity,
+    openingAreaSqm,
+    grossWallAreaSqm,
+    netWallAreaSqm,
+    includeBrick,
+    brickType: brickSpec.value,
+    brickLabel: brickSpec.label,
+    brickShortLabel: brickSpec.shortLabel,
+    brickUnit: brickSpec.unit,
+    brickWastePercent,
+    brickAreaSqm,
+    brickQty,
+    mortarLabel: brickSpec.mortarLabel,
+    mortarCementBags,
+    mortarSandCum,
+    wallDeadLoadKg,
+    includePlaster,
+    plasterType: plasterSpec.value,
+    plasterLabel: plasterSpec.label,
+    plasterShortLabel: plasterSpec.shortLabel,
+    plasterBagWeightKg: plasterSpec.bagWeightKg,
+    plasterSides,
+    plasterThicknessCm,
+    plasterWastePercent,
+    plasterAreaSqm,
+    plasterCementBags,
+    plasterSandCum,
+    includePaint,
+    paintType: paintSpec.value,
+    paintLabel: paintSpec.label,
+    paintShortLabel: paintSpec.shortLabel,
+    paintSides,
+    primerCoats,
+    topCoats,
+    paintWastePercent,
+    paintAreaSqm,
+    primerGallons,
+    topCoatGallons,
+    totalPaintGallons,
+    primerBuckets5Gal,
+    topCoatBuckets5Gal,
+    totalPaintBuckets5Gal,
+    summaryTag
+  };
+}

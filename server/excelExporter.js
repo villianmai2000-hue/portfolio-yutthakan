@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs';
-import { getUnitWeight } from './steelStandards.js';
+import { getUnitWeight, calculateWallFinishTakeoff } from './steelStandards.js';
 
 // ========================================================
 // Professional Styled Excel Exporter (Matches Web UI 100%)
@@ -690,14 +690,26 @@ export async function buildBbsWorkbookBuffer(allItems, allOffcuts = [], options 
         sourceTexts.push(`← จากเศษ: ${item.reusedSourceLabel.trim()}`);
       }
     }
-    const linkColText = [...sourceTexts, ...consumerTexts].join('\n') || (item.usedFor || item.note || '-');
+    const wallSummaryText = item.materialCategory === 'wall_finish'
+      ? (() => {
+          const wf = calculateWallFinishTakeoff(item);
+          const parts = [];
+          if (wf.includeBrick) parts.push(`🧱 ${wf.brickShortLabel}: ${wf.brickQty.toLocaleString()} ${wf.brickUnit}${wf.mortarCementBags > 0 ? ` (ปูนก่อ ${wf.mortarCementBags} ถุง)` : ''}`);
+          if (wf.includePlaster) parts.push(`🪣 ฉาบ${wf.plasterSides}ด้าน ${wf.plasterAreaSqm} ตร.ม. (${wf.plasterCementBags} ถุง)`);
+          if (wf.includePaint) parts.push(`🎨 ทาสี${wf.paintSides}ด้าน ${wf.paintAreaSqm} ตร.ม. (${wf.totalPaintGallons} ก.ล.)`);
+          return parts.join('\n');
+        })()
+      : '';
+    const linkColText = wallSummaryText || [...sourceTexts, ...consumerTexts].join('\n') || (item.usedFor || item.note || '-');
 
     // สเปกความยาว / แหล่งตัด
     let specText = `เส้นมาตรฐาน ${stdLen}m`;
     if (item.materialCategory === 'plate') {
       specText = `เพลท ${item.plateWidth || 300}x${item.plateLength || 300}x${item.plateThickness || 6}mm`;
     } else if (item.materialCategory === 'concrete') {
-      specText = `คอนกรีต ${item.concreteStrength || '240 ksc'}`;
+      specText = `คอนกรีต ${item.concreteStrength || '240 ksc'} (${item.totalVolume || 0} คิว)`;
+    } else if (item.materialCategory === 'wall_finish') {
+      specText = `🧱 ผนัง ${item.wallLength || 4}×${item.wallHeight || 3} ม. (สุทธิ ${item.netWallAreaSqm || 0} ตร.ม.)${Number(item.openingAreaSqm) > 0 ? ` หักช่องเปิด -${item.openingAreaSqm}` : ''}`;
     } else if (item.isComboSecondary) {
       specText = `🔗 ตัดผสมเส้น ${stdLen}m (0 เส้นใหม่)`;
     } else if (item.isReusedOffcut) {
@@ -904,7 +916,7 @@ export async function buildBbsWorkbookBuffer(allItems, allOffcuts = [], options 
   });
 
   const summaryMap = {};
-  allItems.forEach(it => {
+  allItems.filter(it => it.materialCategory !== 'wall_finish' && it.materialCategory !== 'concrete').forEach(it => {
     const type = (it.rebarType || it.barType || 'DB20').toUpperCase().trim();
     const unitW = Number(it.unitWeight || it.weightPerMeter) || getUnitWeight(type, 2.47);
     if (!summaryMap[type]) {
@@ -1083,7 +1095,7 @@ export async function buildBbsWorkbookBuffer(allItems, allOffcuts = [], options 
   );
 
   const groupMap = {};
-  allItems.forEach(it => {
+  allItems.filter(it => it.materialCategory !== 'wall_finish' && it.materialCategory !== 'concrete').forEach(it => {
     const grp = (it.group || it.category || 'งานโครงสร้างทั่วไป').trim();
     if (!groupMap[grp]) groupMap[grp] = [];
     groupMap[grp].push(it);
@@ -1214,6 +1226,130 @@ export async function buildBbsWorkbookBuffer(allItems, allOffcuts = [], options 
     sortBy: 'length',
     sortDir: 'desc'
   });
+
+  // ──────────────────────────────────────────────────────
+  // SHEET 5: สรุปงานผนังก่ออิฐ - งานฉาบปูน - งานทาสี (แสดงอัตโนมัติเมื่อมีรายการ wall_finish)
+  // ──────────────────────────────────────────────────────
+  const wallFinishItems = allItems.filter(it => it.materialCategory === 'wall_finish');
+  if (wallFinishItems.length > 0) {
+    const ws5 = wb.addWorksheet('สรุปงานก่อ-ฉาบ-ทาสี', {
+      views: [{ state: 'frozen', ySplit: 5 }],
+      pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 }
+    });
+    const totalCols5 = 15;
+    applyBanner(
+      ws5,
+      totalCols5,
+      '🧱🎨 รายการถอดปริมาณงานผนังก่ออิฐ - งานฉาบปูน - งานทาสี (BOQ สถาปัตย์)',
+      `จำนวน ${wallFinishItems.length} รายการ | รวมเผื่อเสียหายและคำนวณยอดสั่งซื้อวัสดุจริง (อิฐ / ปูนก่อ / ปูนฉาบ / ทราย / สีรองพื้น / สีทับหน้า)`,
+      COLORS.roseDark
+    );
+
+    const headers5 = [
+      'ลำดับ', 'หมวดงาน', 'ชื่อผนัง / รายการ', 'ขนาด (ยาว×สูง ม.)', 'จำนวน (แผง)',
+      'หักช่องเปิด (ตร.ม.)', 'พื้นที่สุทธิ (ตร.ม.)', 'ชนิดอิฐ', 'จำนวนอิฐ (ก้อน/แผ่น)',
+      'ปูนก่อ (ถุง)', 'พื้นที่ฉาบ (ตร.ม.)', 'ปูนฉาบ (ถุง)', 'พื้นที่ทาสี (ตร.ม.)',
+      'สีรองพื้น (ก.ล.)', 'สีทับหน้า (ก.ล.)'
+    ];
+    const hRow5 = ws5.getRow(5);
+    hRow5.height = 30;
+    headers5.forEach((h, i) => {
+      const cell = hRow5.getCell(i + 1);
+      cell.value = h;
+      cell.font = { name: FONT_NAME, size: 9.5, bold: true, color: { argb: COLORS.white } };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: i === 6 ? COLORS.roseDark : COLORS.slateHeader } };
+      cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+      cell.border = THIN_BORDER;
+    });
+
+    const dataStart5 = 6;
+    let curRow5 = dataStart5;
+    wallFinishItems.forEach((item, idx) => {
+      const wf = calculateWallFinishTakeoff(item);
+      const row = ws5.getRow(curRow5);
+      row.height = 24;
+      const zebraBg = idx % 2 === 1 ? COLORS.slateZebra : COLORS.white;
+      const vals = [
+        idx + 1,
+        (item.group || item.category || 'งานผนัง').trim(),
+        (item.label || item.member || 'ผนัง').trim(),
+        `${wf.wallLength} × ${wf.wallHeight}`,
+        wf.quantity,
+        wf.openingAreaSqm,
+        wf.netWallAreaSqm,
+        wf.includeBrick ? wf.brickShortLabel : '-',
+        wf.includeBrick ? wf.brickQty : 0,
+        wf.includeBrick ? wf.mortarCementBags : 0,
+        wf.includePlaster ? wf.plasterAreaSqm : 0,
+        wf.includePlaster ? wf.plasterCementBags : 0,
+        wf.includePaint ? wf.paintAreaSqm : 0,
+        wf.includePaint ? wf.primerGallons : 0,
+        wf.includePaint ? wf.topCoatGallons : 0
+      ];
+      vals.forEach((v, cIdx) => {
+        const cell = row.getCell(cIdx + 1);
+        cell.value = v;
+        cell.font = { name: FONT_NAME, size: 9.5, color: { argb: COLORS.textDark } };
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: zebraBg } };
+        cell.border = THIN_BORDER;
+        cell.alignment = { vertical: 'middle', horizontal: cIdx >= 4 && cIdx !== 7 ? 'right' : (cIdx === 0 || cIdx === 3 ? 'center' : 'left'), wrapText: true };
+      });
+      row.getCell(7).font = { name: FONT_NAME, size: 9.5, bold: true, color: { argb: COLORS.roseDark } };
+      row.getCell(6).numFmt = '#,##0.00';
+      row.getCell(7).numFmt = '#,##0.00';
+      row.getCell(9).numFmt = '#,##0';
+      row.getCell(10).numFmt = '#,##0.00';
+      row.getCell(11).numFmt = '#,##0.00';
+      row.getCell(12).numFmt = '#,##0.00';
+      row.getCell(13).numFmt = '#,##0.00';
+      row.getCell(14).numFmt = '#,##0.00';
+      row.getCell(15).numFmt = '#,##0.00';
+      curRow5++;
+    });
+
+    const dataEnd5 = curRow5 - 1;
+    const totRow5 = ws5.getRow(curRow5);
+    totRow5.height = 28;
+    ws5.mergeCells(curRow5, 1, curRow5, 4);
+    totRow5.getCell(1).value = 'รวมทั้งหมดทุกผนัง (GRAND TOTAL)';
+    totRow5.getCell(1).alignment = { vertical: 'middle', horizontal: 'right' };
+    totRow5.getCell(5).value = { formula: `SUM(E${dataStart5}:E${dataEnd5})` };
+    totRow5.getCell(6).value = { formula: `SUM(F${dataStart5}:F${dataEnd5})` };
+    totRow5.getCell(7).value = { formula: `SUM(G${dataStart5}:G${dataEnd5})` };
+    totRow5.getCell(8).value = '-';
+    totRow5.getCell(9).value = { formula: `SUM(I${dataStart5}:I${dataEnd5})` };
+    totRow5.getCell(10).value = { formula: `SUM(J${dataStart5}:J${dataEnd5})` };
+    totRow5.getCell(11).value = { formula: `SUM(K${dataStart5}:K${dataEnd5})` };
+    totRow5.getCell(12).value = { formula: `SUM(L${dataStart5}:L${dataEnd5})` };
+    totRow5.getCell(13).value = { formula: `SUM(M${dataStart5}:M${dataEnd5})` };
+    totRow5.getCell(14).value = { formula: `SUM(N${dataStart5}:N${dataEnd5})` };
+    totRow5.getCell(15).value = { formula: `SUM(O${dataStart5}:O${dataEnd5})` };
+    for (let c = 1; c <= totalCols5; c++) {
+      const cell = totRow5.getCell(c);
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLORS.roseLight } };
+      cell.font = { name: FONT_NAME, size: 10, bold: true, color: { argb: COLORS.roseDark } };
+      cell.border = TOTAL_BORDER;
+      if (c >= 5 && c !== 8) cell.alignment = { vertical: 'middle', horizontal: 'right' };
+      if (c === 8) cell.alignment = { vertical: 'middle', horizontal: 'center' };
+    }
+    totRow5.getCell(5).numFmt = '#,##0';
+    totRow5.getCell(6).numFmt = '#,##0.00';
+    totRow5.getCell(7).numFmt = '#,##0.00';
+    totRow5.getCell(9).numFmt = '#,##0';
+    totRow5.getCell(10).numFmt = '#,##0.00';
+    totRow5.getCell(11).numFmt = '#,##0.00';
+    totRow5.getCell(12).numFmt = '#,##0.00';
+    totRow5.getCell(13).numFmt = '#,##0.00';
+    totRow5.getCell(14).numFmt = '#,##0.00';
+    totRow5.getCell(15).numFmt = '#,##0.00';
+
+    ws5.columns = [
+      { width: 8 }, { width: 24 }, { width: 26 }, { width: 14 }, { width: 12 },
+      { width: 15 }, { width: 16 }, { width: 20 }, { width: 16 },
+      { width: 13 }, { width: 15 }, { width: 13 }, { width: 15 },
+      { width: 14 }, { width: 14 }
+    ];
+  }
 
   const buffer = await wb.xlsx.writeBuffer();
   return Buffer.from(buffer);

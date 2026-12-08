@@ -2,7 +2,8 @@ import {
   UNIT_WEIGHT_LOOKUP, getUnitWeight,
   REBAR_STANDARDS, H_BEAM_STANDARDS, I_BEAM_STANDARDS, WF_STANDARDS,
   BOX_STANDARDS, C_CHANNEL_STANDARDS, ROUND_PIPE_STANDARDS,
-  PVC_85_STANDARDS, PVC_135_STANDARDS, PVC_FITTING_TYPES, PVC_PIPE_SIZES
+  PVC_85_STANDARDS, PVC_135_STANDARDS, PVC_FITTING_TYPES, PVC_PIPE_SIZES,
+  calculateWallFinishTakeoff
 } from './steelStandards.js';
 import { MongoClient } from 'mongodb';
 import fs from 'fs';
@@ -492,6 +493,51 @@ export function calculateRebarMetrics(data) {
       totalMaterialLength: 0,
       totalOffcutLength: 0,
       offcutQuantity: 0
+    };
+  }
+
+  // 1.5 กรณีหมวดงาน: ผนังก่ออิฐ - งานฉาบปูน - งานทาสี (Wall Masonry / Plaster / Paint Takeoff)
+  if (materialCategory === 'wall_finish') {
+    const wf = calculateWallFinishTakeoff(data);
+    return {
+      ...data,
+      ...wf,
+      id: data.id || `wall-${Date.now()}`,
+      materialCategory: 'wall_finish',
+      label,
+      member: label,
+      group,
+      category: group,
+      rebarType: wf.summaryTag,
+      barType: wf.summaryTag,
+      quantity: wf.quantity,
+      isReusedOffcut: false,
+      reusedOffcutId: '',
+      reusedOffcutIds: [],
+      offcutAllocations: [],
+      weightKg: 0,
+      totalWeightKg: 0,
+      totalOrderWeightKg: 0,
+      unitWeight: 0,
+      weightPerMeter: 0,
+      standardBarsNeeded: 0,
+      barsNeeded: 0,
+      standardLength: 0,
+      cutLength: 0,
+      piecesPerBar: 0,
+      piecesPerStandardBar: 0,
+      offcutPerBar: 0,
+      offcutPiecesList: [],
+      newBarOffcutPiecesList: [],
+      offcutDisplay: '-',
+      totalCutLength: 0,
+      totalMaterialLength: 0,
+      totalStandardLength: 0,
+      totalOffcutLength: 0,
+      totalScrapLength: 0,
+      offcutQuantity: 0,
+      scrapPercent: 0,
+      wastePercent: wf.brickWastePercent
     };
   }
 
@@ -1608,7 +1654,7 @@ export const DataService = {
         if (!it) continue;
 
         // 1) ตรวจและซ่อมน้ำหนักต่อเมตรมาตรฐานที่ค้างจากขนาดเดิมตอนแก้ไข (เช่น แก้จาก DB20 -> DB12 แต่ค้าง 2.47 กก./ม.)
-        const isLinearStandard = !it.customType && it.materialCategory !== 'plate' && it.materialCategory !== 'concrete' && !(it.materialCategory === 'pvc' && (it.pvcType === 'fitting' || it.pvcType === 'valve' || it.subCategory === 'fitting'));
+        const isLinearStandard = !it.customType && it.materialCategory !== 'plate' && it.materialCategory !== 'concrete' && it.materialCategory !== 'wall_finish' && !(it.materialCategory === 'pvc' && (it.pvcType === 'fitting' || it.pvcType === 'valve' || it.subCategory === 'fitting'));
         const expectedUnitW = isLinearStandard ? getUnitWeight(it.rebarType || it.barType, 0) : 0;
         const storedUnitW = Number(it.unitWeight || it.weightPerMeter || 0);
         const hasStaleUnitWeight = expectedUnitW > 0 && Math.abs(storedUnitW - expectedUnitW) > 0.01;
@@ -2107,7 +2153,7 @@ export const DataService = {
     });
 
     // รองรับโหมดตัดผสม 2 ความยาวในเส้นเดียว (1D Combo Nesting)
-    const isLinearMaterial = calculated.materialCategory !== 'plate' && calculated.materialCategory !== 'concrete' && !(calculated.materialCategory === 'pvc' && (data.pvcType === 'fitting' || data.pvcType === 'valve' || data.subCategory === 'fitting'));
+    const isLinearMaterial = calculated.materialCategory !== 'plate' && calculated.materialCategory !== 'concrete' && calculated.materialCategory !== 'wall_finish' && !(calculated.materialCategory === 'pvc' && (data.pvcType === 'fitting' || data.pvcType === 'valve' || data.subCategory === 'fitting'));
     const comboResult = (data.enableComboCut && !calculated.isReusedOffcut && isLinearMaterial && Number(data.comboCutLength) > 0)
       ? calculateComboCutMetrics(calculated, data)
       : null;
@@ -2130,7 +2176,7 @@ export const DataService = {
 
     // บันทึกเศษจริงเข้าคลังเศษเหล็กสะสม (ผูก sourceItemId และ rebarItemId ไว้เพื่อลบตามอัตโนมัติ)
     const reservedIntent = Boolean(itemToSave.useCustomPiecesPerBar && !secondaryToSave);
-    if (!itemToSave.isReusedOffcut && itemToSave.totalOffcutLength > 0 && itemToSave.materialCategory !== 'plate' && itemToSave.materialCategory !== 'concrete') {
+    if (!itemToSave.isReusedOffcut && itemToSave.totalOffcutLength > 0 && itemToSave.materialCategory !== 'plate' && itemToSave.materialCategory !== 'concrete' && itemToSave.materialCategory !== 'wall_finish') {
       if (itemToSave.offcutPiecesList && itemToSave.offcutPiecesList.length > 0) {
         for (const off of itemToSave.offcutPiecesList) {
           await this.createRebarOffcut({
@@ -2303,7 +2349,7 @@ export const DataService = {
         { $set: calculated }
       );
       // ลบเฉพาะเศษตัดต่อ ('เศษตัดต่อจาก...') ที่ยังไม่มีใครดึงไปใช้ (ไม่ลบเศษปกติที่ถูกคนอื่นดึงใช้แล้ว!)
-      if (calculated.materialCategory !== 'plate' && calculated.materialCategory !== 'concrete') {
+      if (calculated.materialCategory !== 'plate' && calculated.materialCategory !== 'concrete' && calculated.materialCategory !== 'wall_finish') {
         try {
           await database.collection('rebar_offcuts').deleteMany({
             status: 'available',
@@ -2324,7 +2370,7 @@ export const DataService = {
       if (idx === -1) return null;
       items[idx] = calculated;
       writeLocalJson('rebar_items', items);
-      if (calculated.materialCategory !== 'plate' && calculated.materialCategory !== 'concrete') {
+      if (calculated.materialCategory !== 'plate' && calculated.materialCategory !== 'concrete' && calculated.materialCategory !== 'wall_finish') {
         const offcuts = readLocalJson('rebar_offcuts', DEFAULT_REBAR_OFFCUTS);
         const keptOffcuts = offcuts.filter(o => {
           const isMine = o.rebarItemId === id || o.sourceItemId === id;
@@ -2336,7 +2382,7 @@ export const DataService = {
     }
 
     // 5) ซิงก์เศษเข้าคลังแบบ Upsert (ไม่สร้างเศษซ้ำ + หักลบยอดที่แถวอื่นดึงไปใช้แล้วเสมอ!)
-    if (calculated.materialCategory !== 'plate' && calculated.materialCategory !== 'concrete') {
+    if (calculated.materialCategory !== 'plate' && calculated.materialCategory !== 'concrete' && calculated.materialCategory !== 'wall_finish') {
       if (calculated.isReusedOffcut) {
         // ตัดยอดเศษต้นทางชุดใหม่ + บันทึกเศษตัดต่อใหม่ (แบบ upsert)
         if (calculated.reusedOffcutId || (Array.isArray(calculated.offcutAllocations) && calculated.offcutAllocations.length > 0)) {
