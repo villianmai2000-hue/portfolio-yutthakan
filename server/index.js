@@ -677,15 +677,35 @@ app.get('/api/rebar/export/bbs.xlsx', async (req, res) => {
     const offcuts = await DataService.getRebarOffcuts();
     const items = await DataService.getRebarItems();
 
+    const category = String(req.query.category || 'all').trim();
+    const group = req.query.group || '';
     const xlsxBuffer = await buildBbsWorkbookBuffer(items, offcuts, {
-      sortBy: req.query.sortBy || 'size',
+      category,
+      sortBy: req.query.sortBy || (['wall_finish', 'ceiling', 'area_sqm', 'concrete'].includes(category) ? 'name' : 'size'),
       sortDir: req.query.sortDir || 'asc',
-      group: req.query.group || '',
+      group,
       size: req.query.size || '',
       minUsable: req.query.minUsable || 1.5
     });
 
-    const fileName = `รายการถอดเหล็ก_BBS_${new Date().toISOString().slice(0, 10)}.xlsx`;
+    const dateTag = new Date().toISOString().slice(0, 10);
+    const categoryFilePrefixes = {
+      all: 'BOQ_ถอดวัสดุรวมทุกหมวด',
+      rebar: 'รายการถอดเหล็ก_BBS',
+      concrete: 'รายการงานปูนคอนกรีต',
+      wall_finish: 'รายการงานผนังก่อ-ฉาบ-ทาสี',
+      ceiling: 'รายการงานฝ้าเพดาน',
+      area_sqm: 'รายการงานคิดเป็นตารางเมตร',
+      beam: 'รายการงานเหล็กบีม',
+      plate: 'รายการงานเหล็กเพลท_JBolt',
+      box_c_pipe: 'รายการงานเหล็กรูปพรรณ',
+      pvc: 'รายการงานท่อPVC'
+    };
+    const basePrefix = categoryFilePrefixes[category] || 'รายการถอดวัสดุ_BOQ';
+    const cleanGroup = group && group !== 'ทั้งหมด'
+      ? `_${String(group).replace(/[\\/:*?"<>|\r\n]+/g, '').trim().slice(0, 32)}`
+      : '';
+    const fileName = `${basePrefix}${cleanGroup}_${dateTag}.xlsx`;
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}`);
     res.send(xlsxBuffer);

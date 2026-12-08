@@ -74,6 +74,7 @@ export const api = {
   getRebarCsvUrl: () => `${BASE_URL}/rebar/export/bbs.csv`,
   getRebarXlsxUrl: (params = {}) => {
     const qs = new URLSearchParams();
+    if (params.category) qs.set('category', params.category);
     if (params.sortBy) qs.set('sortBy', params.sortBy);
     if (params.sortDir) qs.set('sortDir', params.sortDir);
     if (params.group && params.group !== 'ทั้งหมด') qs.set('group', params.group);
