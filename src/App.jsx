@@ -93,6 +93,13 @@ export default function App() {
     const token = getToken();
     if (token) {
       setCurrentUser({ name: 'Admin', role: 'admin' });
+      api.verifyAuth().catch((err) => {
+        if (err?.status === 401) {
+          removeToken();
+          setCurrentUser(null);
+          setIsAdminOpen(false);
+        }
+      });
     }
   }, []);
 
@@ -238,6 +245,12 @@ export default function App() {
           initialTab={adminInitialTab}
           onClose={() => setIsAdminOpen(false)}
           onRefreshData={loadData}
+          onForceRelogin={() => {
+            removeToken();
+            setCurrentUser(null);
+            setIsAdminOpen(false);
+            setIsLoginOpen(true);
+          }}
         />
       )}
 

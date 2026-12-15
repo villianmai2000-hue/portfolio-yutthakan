@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
@@ -33,7 +34,7 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const JWT_SECRET = process.env.JWT_SECRET || 'yutthakan_secret_key_portfolio_2026_mai';
+const getJwtSecret = () => process.env.JWT_SECRET || 'yutthakan_secret_key_portfolio_2026_mai';
 
 app.set('trust proxy', 1);
 app.use(cors());
@@ -70,7 +71,7 @@ function isOptionalAdmin(req) {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) return false;
     const token = authHeader.split(' ')[1];
-    const decoded = jwt.verify(token, JWT_SECRET);
+    const decoded = jwt.verify(token, getJwtSecret());
     return decoded && decoded.role === 'admin';
   } catch (e) {
     return false;
@@ -90,6 +91,9 @@ app.get('/api/health', async (req, res) => {
 
 // Authentication Routes
 app.post('/api/auth/login', loginHandler);
+app.get('/api/auth/me', requireAdmin, (req, res) => {
+  res.json({ authenticated: true, user: req.user });
+});
 app.post('/api/auth/otp/request', requestOtpHandler);
 app.post('/api/auth/otp/verify', verifyOtpAndResetHandler);
 
@@ -241,11 +245,11 @@ app.delete('/api/contact/:id', requireAdmin, async (req, res) => {
 // --- Private Vault (คลังข้อมูลส่วนตัว / PIN ล็อกแยก 0966390496) ---
 app.post('/api/vault/verify-pin', requireAdmin, async (req, res) => {
   try {
-    const { pin } = req.body;
-    if (!pin) return res.status(400).json({ error: 'กรุณากรอกรหัส PIN' });
+    const { pin } = req.body || {};
+    if (!pin) return res.status(400).json({ error: 'กรุณากรอกรหัส PIN', code: 'EMPTY_PIN' });
     const result = await DataService.verifyVaultPin(pin);
     if (!result.success) {
-      return res.status(401).json({ error: 'รหัส PIN ไม่ถูกต้อง' });
+      return res.status(401).json({ error: 'รหัส PIN ไม่ถูกต้อง', code: 'INVALID_PIN' });
     }
     const items = await DataService.getVaultItems();
     res.json({ success: true, items });

@@ -182,7 +182,7 @@ const getRebarSortRank = (barType) => {
   return 5000;
 };
 
-export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab = 'projects' }) {
+export default function AdminPanel({ isOpen, onClose, onRefreshData, onForceRelogin, initialTab = 'projects' }) {
   // จดจำแท็บและซับแท็บเมื่อรีโหลดหน้าเว็บ (ข้อกำหนด 14, 15)
   const [activeTab, setActiveTab] = useState(() => {
     const hash = typeof window !== 'undefined' ? window.location.hash : '';
@@ -627,7 +627,9 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
   // Private Vault State (PIN: 0966390496)
   const [vaultUnlocked, setVaultUnlocked] = useState(false);
   const [vaultPinInput, setVaultPinInput] = useState('');
+  const [showVaultPin, setShowVaultPin] = useState(false);
   const [vaultPinError, setVaultPinError] = useState('');
+  const [vaultSessionExpired, setVaultSessionExpired] = useState(false);
   const [vaultItems, setVaultItems] = useState([]);
   const [newVaultItem, setNewVaultItem] = useState({ label: '', emailOrId: '', note: '' });
   const [isChangePinOpen, setIsChangePinOpen] = useState(false);
@@ -2090,6 +2092,7 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
   const handleUnlockVault = async (e) => {
     e.preventDefault();
     setVaultPinError('');
+    setVaultSessionExpired(false);
     try {
       const res = await api.verifyVaultPin(vaultPinInput);
       if (!res.success) {
@@ -2100,7 +2103,20 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
       setVaultUnlocked(true);
       setVaultPinInput('');
     } catch (err) {
-      setVaultPinError('รหัส PIN ไม่ถูกต้อง (กรุณากรอกรหัส 0966390496)');
+      const msg = String(err?.message || '');
+      const isAuthErr =
+        err?.code === 'SESSION_EXPIRED' ||
+        err?.code === 'AUTH_REQUIRED' ||
+        msg.includes('เซสชันหมดอายุ') ||
+        msg.includes('กรุณาเข้าสู่ระบบ');
+      if (isAuthErr) {
+        setVaultSessionExpired(true);
+        setVaultPinError('เซสชันล็อกอินแอดมินหมดอายุหรือไม่ตรงกับเซิร์ฟเวอร์ — กรุณากดปุ่มด้านล่างเพื่อล็อกอินใหม่ครับ');
+      } else if (err?.code === 'INVALID_PIN' || msg.includes('PIN ไม่ถูกต้อง')) {
+        setVaultPinError('รหัส PIN ไม่ถูกต้อง (เช็กภาษาแป้นพิมพ์ให้เป็น ENG แล้วกรอก 0966390496 หรือกดรูปตาเพื่อตรวจตัวเลข)');
+      } else {
+        setVaultPinError(msg || 'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้ กรุณาลองใหม่อีกครั้ง');
+      }
     }
   };
 
@@ -6245,16 +6261,39 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                     </p>
                   </div>
                   <form onSubmit={handleUnlockVault} className="space-y-3">
-                    <input
-                      type="password"
-                      maxLength={15}
-                      value={vaultPinInput}
-                      onChange={(e) => setVaultPinInput(e.target.value)}
-                      placeholder="ใส่รหัส PIN เข้าห้อง"
-                      className="w-full px-4 py-3 text-center text-lg tracking-widest rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                    />
+                    <div className="relative">
+                      <input
+                        type={showVaultPin ? 'text' : 'password'}
+                        inputMode="numeric"
+                        autoComplete="off"
+                        maxLength={15}
+                        value={vaultPinInput}
+                        onChange={(e) => setVaultPinInput(e.target.value)}
+                        placeholder="ใส่รหัส PIN เข้าห้อง"
+                        className="w-full px-4 py-3 pr-11 text-center text-lg tracking-widest rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowVaultPin(!showVaultPin)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                        title={showVaultPin ? 'ซ่อนรหัส PIN' : 'แสดงตัวเลขที่พิมพ์ (เช็กภาษาแป้นพิมพ์)'}
+                      >
+                        {showVaultPin ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
                     {vaultPinError && (
-                      <p className="text-xs text-rose-500 font-medium">{vaultPinError}</p>
+                      <div className="space-y-2">
+                        <p className="text-xs text-rose-500 font-medium">{vaultPinError}</p>
+                        {vaultSessionExpired && onForceRelogin && (
+                          <button
+                            type="button"
+                            onClick={onForceRelogin}
+                            className="w-full py-2.5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold rounded-xl shadow-sm transition-colors"
+                          >
+                            🔄 ออกจากระบบและเข้าสู่ระบบแอดมินใหม่
+                          </button>
+                        )}
+                      </div>
                     )}
                     <button
                       type="submit"

@@ -27,7 +27,10 @@ async function request(endpoint, options = {}) {
 
   if (!response.ok) {
     const errorData = await response.json().catch(() => ({}));
-    throw new Error(errorData.error || `Request failed with status ${response.status}`);
+    const err = new Error(errorData.error || `Request failed with status ${response.status}`);
+    err.status = response.status;
+    err.code = errorData.code || '';
+    throw err;
   }
 
   return response.json();
@@ -36,6 +39,7 @@ async function request(endpoint, options = {}) {
 export const api = {
   // Auth
   login: (username, password) => request('/auth/login', { method: 'POST', body: JSON.stringify({ username, password }) }),
+  verifyAuth: () => request('/auth/me'),
   requestOtp: (contact) => request('/auth/otp/request', { method: 'POST', body: JSON.stringify({ contact }) }),
   verifyOtpAndReset: (otp, newPassword) => request('/auth/otp/verify', { method: 'POST', body: JSON.stringify({ otp, newPassword }) }),
 

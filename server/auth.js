@@ -1,8 +1,9 @@
+import 'dotenv/config';
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import { DataService, DEFAULT_OWNER } from './db.js';
 
-const JWT_SECRET = process.env.JWT_SECRET || 'yutthakan_secret_key_portfolio_2026_mai';
+const getJwtSecret = () => process.env.JWT_SECRET || 'yutthakan_secret_key_portfolio_2026_mai';
 
 const otpStore = new Map();
 
@@ -32,7 +33,7 @@ export async function loginHandler(req, res) {
 
     const token = jwt.sign(
       { username: user.username, role: user.role || 'admin', name: user.name },
-      JWT_SECRET,
+      getJwtSecret(),
       { expiresIn: '30d' }
     );
 
@@ -132,15 +133,15 @@ export async function verifyOtpAndResetHandler(req, res) {
 export function requireAdmin(req, res, next) {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({ error: 'กรุณาเข้าสู่ระบบก่อนทำรายการ' });
+    return res.status(401).json({ error: 'กรุณาเข้าสู่ระบบก่อนทำรายการ', code: 'AUTH_REQUIRED' });
   }
 
   const token = authHeader.split(' ')[1];
   try {
-    const decoded = jwt.verify(token, JWT_SECRET);
+    const decoded = jwt.verify(token, getJwtSecret());
     req.user = decoded;
     next();
   } catch (err) {
-    return res.status(401).json({ error: 'เซสชันหมดอายุหรือไม่ถูกต้อง กรุณาเข้าสู่ระบบใหม่' });
+    return res.status(401).json({ error: 'เซสชันหมดอายุหรือไม่ถูกต้อง กรุณาออกจากระบบแล้วเข้าสู่ระบบใหม่', code: 'SESSION_EXPIRED' });
   }
 }

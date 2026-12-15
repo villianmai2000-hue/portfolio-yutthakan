@@ -1497,7 +1497,12 @@ export const DataService = {
 
   async verifyVaultPin(pin) {
     if (!pin) return { success: false };
-    const cleanPin = String(pin).trim();
+    // แปลงเลขไทย ๐-๙ และตัดช่องว่าง/ขีดออกอัตโนมัติ
+    const thaiDigits = '๐๑๒๓๔๕๖๗๘๙';
+    const cleanPin = String(pin)
+      .trim()
+      .replace(/[๐-๙]/g, ch => String(thaiDigits.indexOf(ch)))
+      .replace(/[\s-]/g, '');
     
     // ตรวจสอบกับรหัส 0966390496 โดยตรง หรือตรวจผ่าน bcrypt
     if (cleanPin === '0966390496') {
