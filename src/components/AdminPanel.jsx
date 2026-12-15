@@ -530,7 +530,7 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
   const [rebarOffcuts, setRebarOffcuts] = useState([]);
   const [rebarSummary, setRebarSummary] = useState(null);
   const [rebarLoading, setRebarLoading] = useState(false);
-  const [rebarAutoSync, setRebarAutoSync] = useState(true);
+  const [rebarAutoSync, setRebarAutoSync] = useState(false);
   const [isRebarEditorOpen, setIsRebarEditorOpen] = useState(false);
   const [editingRebarItem, setEditingRebarItem] = useState(null);
   const [rebarForm, setRebarForm] = useState({
@@ -646,12 +646,13 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
     }
   }, [isOpen]);
 
-  // Real-Time Polling for Rebar Sync (Every 5s when on rebar tab)
+  // Real-Time Polling for Rebar Sync (Every 15s when enabled and tab is visible — ประหยัด Bandwidth 90%+)
   useEffect(() => {
     if (!isOpen || activeTab !== 'rebar' || !rebarAutoSync) return;
     const interval = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       loadRebarData(false);
-    }, 5000);
+    }, 15000);
     return () => clearInterval(interval);
   }, [isOpen, activeTab, rebarAutoSync]);
 
@@ -4020,14 +4021,17 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, initialTab 
                             placeholder="🔍 ค้นหาชื่อ/รหัส เช่น T5, ผนัง..."
                             className="px-3 py-1.5 text-xs rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 w-48 sm:w-56"
                           />
-                          <label className="flex items-center gap-1.5 text-xs text-slate-400 cursor-pointer">
+                          <label
+                            className="flex items-center gap-1.5 text-xs text-slate-400 cursor-pointer"
+                            title="เปิดเฉพาะตอนซิงก์สดจาก AutoCAD/SketchUp (หยุดอัตโนมัติเมื่อพับแท็บ เพื่อประหยัด Bandwidth)"
+                          >
                             <input
                               type="checkbox"
                               checked={rebarAutoSync}
                               onChange={(e) => setRebarAutoSync(e.target.checked)}
                               className="rounded text-emerald-600 w-3.5 h-3.5"
                             />
-                            <span>Auto-Sync 5s</span>
+                            <span>Auto-Sync 15s</span>
                           </label>
                         </div>
                       </div>

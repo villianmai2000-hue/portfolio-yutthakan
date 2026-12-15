@@ -13,14 +13,21 @@ import bcrypt from 'bcryptjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const DATA_DIR = path.join(__dirname, 'data');
+const DATA_DIR = process.env.VERCEL
+  ? path.join('/tmp', 'portfolio_data')
+  : path.join(__dirname, 'data');
 
-if (!fs.existsSync(DATA_DIR)) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
+try {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+} catch (err) {
+  console.warn('⚠️ DATA_DIR init skipped (read-only fs):', err.message);
 }
 
 let client = null;
 let db = null;
+let connectPromise = null;
 
 // ข้อมูลเริ่มต้นสำหรับระบบ
 export const DEFAULT_OWNER = {
@@ -1158,34 +1165,50 @@ function readLocalJson(collection, fallback = []) {
 }
 
 function writeLocalJson(collection, data) {
-  const filePath = getFilePath(collection);
-  fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf-8');
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const filePath = getFilePath(collection);
+    fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf-8');
+  } catch (err) {
+    console.warn(`⚠️ writeLocalJson(${collection}) skipped:`, err.message);
+  }
 }
 
-// ฟังก์ชันเชื่อมต่อ MongoDB Atlas
+// ฟังก์ชันเชื่อมต่อ MongoDB Atlas (รองรับ Vercel Serverless + ป้องกันการเปิดหลาย Connection พร้อมกัน)
 export async function connectDB() {
   const uri = process.env.MONGODB_URI;
   if (!uri) return null;
 
   if (db) return db;
+  if (connectPromise) return connectPromise;
 
-  try {
-    if (!client) {
-      client = new MongoClient(uri, {
-        serverSelectionTimeoutMS: 8000,
-        connectTimeoutMS: 10000,
-      });
-      await client.connect();
-      console.log('⚡ Connected to MongoDB Atlas Cloud Database');
+  connectPromise = (async () => {
+    try {
+      if (!client) {
+        client = new MongoClient(uri, {
+          serverSelectionTimeoutMS: 8000,
+          connectTimeoutMS: 10000,
+          maxPoolSize: 5
+        });
+        await client.connect();
+        console.log('⚡ Connected to MongoDB Atlas Cloud Database');
+      }
+      db = client.db(process.env.DB_NAME || 'yutthakan_portfolio');
+      await initAtlasData(db);
+      return db;
+    } catch (err) {
+      console.warn('⚠️ MongoDB Atlas connection error, running in Local JSON fallback mode:', err.message);
+      db = null;
+      client = null;
+      return null;
+    } finally {
+      connectPromise = null;
     }
-    db = client.db(process.env.DB_NAME || 'yutthakan_portfolio');
-    await initAtlasData(db);
-    return db;
-  } catch (err) {
-    console.warn('⚠️ MongoDB Atlas connection error, running in Local JSON fallback mode:', err.message);
-    db = null;
-    return null;
-  }
+  })();
+
+  return connectPromise;
 }
 
 // ฟังก์ชันเตรียมข้อมูลเริ่มต้นใน MongoDB Atlas

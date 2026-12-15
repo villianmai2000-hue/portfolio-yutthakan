@@ -3,6 +3,7 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import path from 'path';
 import fs from 'fs';
+import zlib from 'zlib';
 import { fileURLToPath } from 'url';
 import multer from 'multer';
 import { DataService, connectDB, DEFAULT_OWNER } from './db.js';
@@ -34,10 +35,34 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 const JWT_SECRET = process.env.JWT_SECRET || 'yutthakan_secret_key_portfolio_2026_mai';
 
+app.set('trust proxy', 1);
 app.use(cors());
 // รองรับ Payload ขนาด 20MB สำหรับภาพ WebP บีบอัด
 app.use(express.json({ limit: '20mb' }));
 app.use(express.urlencoded({ extended: true, limit: '20mb' }));
+
+// บีบอัด JSON ด้วย Gzip อัตโนมัติ (ลด Bandwidth 75-85% บน Render / Local; บน Vercel Edge บีบอัดให้อัตโนมัติอยู่แล้ว)
+if (!process.env.VERCEL) {
+  app.use((req, res, next) => {
+    const acceptEnc = String(req.headers['accept-encoding'] || '');
+    if (!acceptEnc.includes('gzip')) return next();
+    const origJson = res.json.bind(res);
+    res.json = (body) => {
+      try {
+        const jsonStr = JSON.stringify(body);
+        if (jsonStr && jsonStr.length > 1024) {
+          const gz = zlib.gzipSync(Buffer.from(jsonStr, 'utf8'));
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Content-Encoding', 'gzip');
+          res.setHeader('Vary', 'Accept-Encoding');
+          return res.send(gz);
+        }
+      } catch {}
+      return origJson(body);
+    };
+    next();
+  });
+}
 
 // Helper ตรวจสอบ Admin แบบ Optional (สำหรับ API ที่ดูได้ทั้งผู้เข้าชมและแอดมิน)
 function isOptionalAdmin(req) {
@@ -467,7 +492,7 @@ app.delete('/api/rebar/offcuts/:id', async (req, res) => {
 // Download AutoCAD AutoLISP Plugin (.lsp)
 app.get('/api/rebar/plugin/autocad.lsp', async (req, res) => {
   try {
-    const host = req.get('host') || 'portfolio-yutthakan.onrender.com';
+    const host = req.get('x-forwarded-host') || req.get('host') || 'portfolio-yutthakan.onrender.com';
     const protocol = req.protocol === 'https' || req.get('x-forwarded-proto') === 'https' ? 'https' : 'http';
     const baseUrl = `${protocol}://${host}`;
 
@@ -517,7 +542,7 @@ app.get('/api/rebar/plugin/autocad.lsp', async (req, res) => {
 
 // Download SketchUp Ruby Plugin (.rb)
 app.get('/api/rebar/plugin/sketchup.rb', (req, res) => {
-  const host = req.get('host') || 'localhost:3000';
+  const host = req.get('x-forwarded-host') || req.get('host') || 'localhost:3000';
   const protocol = req.protocol === 'https' || req.get('x-forwarded-proto') === 'https' ? 'https' : 'http';
   const baseUrl = `${protocol}://${host}`;
 
@@ -1391,24 +1416,25 @@ app.get('/api/cad-ai/live/latest.lsp', async (req, res) => {
   }
 });
 
-// Static Client Serving (สำหรับ Production / Render)
-const distPath = path.join(__dirname, '../dist');
-if (fs.existsSync(distPath)) {
-  app.use(express.static(distPath));
-  app.get('*', (req, res) => {
-    if (!req.path.startsWith('/api')) {
-      res.sendFile(path.join(distPath, 'index.html'));
-    }
-  });
-}
+// Static Client Serving (สำหรับ Production / Render — บน Vercel ให้ Edge CDN เสิร์ฟ dist/ โดยตรง)
+if (!process.env.VERCEL) {
+  const distPath = path.join(__dirname, '../dist');
+  if (fs.existsSync(distPath)) {
+    app.use('/assets', express.static(path.join(distPath, 'assets'), { maxAge: '30d', immutable: true }));
+    app.use(express.static(distPath, { maxAge: '1h' }));
+    app.get('*', (req, res) => {
+      if (!req.path.startsWith('/api')) {
+        res.sendFile(path.join(distPath, 'index.html'));
+      }
+    });
+  }
 
-// เริ่มต้นเชื่อมต่อ MongoDB Atlas
-connectDB().then(() => {
-  if (!process.env.VERCEL) {
+  // เริ่มต้นเชื่อมต่อ MongoDB Atlas และเปิดพอร์ตเซิร์ฟเวอร์ (เฉพาะโหมดที่ไม่ใช่ Vercel Serverless)
+  connectDB().then(() => {
     app.listen(PORT, () => {
       console.log(`🚀 Portfolio Server running at port ${PORT}`);
     });
-  }
-});
+  });
+}
 
 export default app;

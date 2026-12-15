@@ -96,17 +96,18 @@ export default function App() {
     }
   }, []);
 
-  // Poll messages if logged in
+  // Poll messages if logged in (every 60s and only when tab is visible)
   useEffect(() => {
     if (!currentUser) return;
     const interval = setInterval(async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
         const msgs = await api.getMessages();
         setMessages(msgs || []);
       } catch (e) {
         // quiet ignore
       }
-    }, 15000);
+    }, 60000);
     return () => clearInterval(interval);
   }, [currentUser]);
 

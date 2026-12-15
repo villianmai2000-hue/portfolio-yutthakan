@@ -40,7 +40,7 @@ export default function CadAiStudio({ showFeedback }) {
   const [hasServerKey, setHasServerKey] = useState(false);
   const [loading, setLoading] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
-  const [autoSync, setAutoSync] = useState(true);
+  const [autoSync, setAutoSync] = useState(false);
 
   // Upload & prompt form
   const [title, setTitle] = useState('');
@@ -86,10 +86,13 @@ export default function CadAiStudio({ showFeedback }) {
     loadJobs(false);
   }, []);
 
-  // Auto-Sync every 5 seconds so drawings pushed from Antigravity chat or drawn by AutoCAD update live
+  // Auto-Sync every 15 seconds only when enabled and tab is visible
   useEffect(() => {
     if (!autoSync) return;
-    const timer = setInterval(() => loadJobs(true), 5000);
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      loadJobs(true);
+    }, 15000);
     return () => clearInterval(timer);
   }, [autoSync, selectedJob?.id]);
 
