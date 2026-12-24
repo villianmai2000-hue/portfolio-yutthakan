@@ -739,6 +739,11 @@ export default function CadAiStudio({ showFeedback }) {
                 <span>🧹 ลบตราประทับ/ลายเซ็นสี</span>
               </label>
             </div>
+            {enableOcr && (
+              <div className="text-[10px] text-amber-700 dark:text-amber-300/90 bg-amber-50 dark:bg-amber-950/40 border border-amber-200/70 dark:border-amber-800/60 rounded-lg px-2 py-1 leading-snug">
+                💡 OCR ฟรีเหมาะกับตัวหนังสือใหญ่ชัดเจน — หากเป็นแบบสแกนอักษรไทยขนาดเล็กมาก แนะนำปิด OCR เพื่อได้เส้น Polyline ต่อเนื่องสะอาด แล้วส่งไฟล์ให้ AI เขียนตัวหนังสือแบบแม่นยำ 100%
+              </div>
+            )}
             <div className="grid grid-cols-3 gap-2">
               <div>
                 <span className="block text-[10px] font-bold text-slate-500 mb-0.5">ขนาดกระดาษแบบ</span>

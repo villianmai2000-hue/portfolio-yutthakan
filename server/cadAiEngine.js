@@ -1544,15 +1544,22 @@ export function generateDxf(job) {
       p(0, 'CIRCLE'); p(8, layer);
       p(10, e.cx); p(20, e.cy); p(30, 0);
       p(40, e.r);
-    } else if (e.type === 'POLYLINE' && Array.isArray(e.points)) {
-      for (let i = 0; i < e.points.length - 1; i++) {
-        addLine(layer, e.points[i][0], e.points[i][1], e.points[i + 1][0], e.points[i + 1][1]);
+    } else if (e.type === 'POLYLINE' && Array.isArray(e.points) && e.points.length >= 2) {
+      // Emit genuine connected R12 POLYLINE + VERTEX + SEQEND (continuous single object in AutoCAD!)
+      p(0, 'POLYLINE');
+      p(8, layer);
+      p(66, 1);
+      p(10, 0); p(20, 0); p(30, 0);
+      p(70, e.closed ? 1 : 0);
+      for (let i = 0; i < e.points.length; i++) {
+        p(0, 'VERTEX');
+        p(8, layer);
+        p(10, e.points[i][0]);
+        p(20, e.points[i][1]);
+        p(30, 0);
       }
-      if (e.closed && e.points.length > 2) {
-        const last = e.points[e.points.length - 1];
-        const first = e.points[0];
-        addLine(layer, last[0], last[1], first[0], first[1]);
-      }
+      p(0, 'SEQEND');
+      p(8, layer);
     } else if (e.type === 'TEXT') {
       p(0, 'TEXT'); p(8, layer); p(7, 'AI_THAI');
       p(10, e.x); p(20, e.y); p(30, 0);
@@ -1627,6 +1634,11 @@ export function generateAutoLisp(job, { autoExecute = false } = {}) {
   lines.push('(defun ai-cad-circle (lyr cx cy r ox oy)');
   lines.push('  (entmake (list (cons 0 "CIRCLE") (cons 8 lyr) (list 10 (+ ox cx) (+ oy cy) 0.0) (cons 40 r)))');
   lines.push(')');
+  lines.push('(defun ai-cad-pline (lyr pts closedFlag ox oy / ent)');
+  lines.push('  (setq ent (list (cons 0 "LWPOLYLINE") (cons 100 "AcDbEntity") (cons 8 lyr) (cons 100 "AcDbPolyline") (cons 90 (length pts)) (cons 70 (if closedFlag 1 0))))');
+  lines.push('  (foreach pt pts (setq ent (append ent (list (list 10 (+ ox (car pt)) (+ oy (cadr pt)))))))');
+  lines.push('  (entmake ent)');
+  lines.push(')');
   lines.push('(defun ai-cad-text (lyr x y h rotDeg txt ox oy)');
   lines.push('  (entmake (list (cons 0 "TEXT") (cons 8 lyr) (cons 7 "AI_THAI") (list 10 (+ ox x) (+ oy y) 0.0) (cons 40 h) (cons 50 (* rotDeg (/ pi 180.0))) (cons 1 txt)))');
   lines.push(')');
@@ -1662,15 +1674,9 @@ export function generateAutoLisp(job, { autoExecute = false } = {}) {
       lines.push(`  (ai-cad-rect "${lyr}" ${Number(e.x).toFixed(2)} ${Number(e.y).toFixed(2)} ${Number(e.w).toFixed(2)} ${Number(e.h).toFixed(2)} ox oy)`);
     } else if (e.type === 'CIRCLE') {
       lines.push(`  (ai-cad-circle "${lyr}" ${Number(e.cx).toFixed(2)} ${Number(e.cy).toFixed(2)} ${Number(e.r).toFixed(2)} ox oy)`);
-    } else if (e.type === 'POLYLINE' && Array.isArray(e.points)) {
-      for (let i = 0; i < e.points.length - 1; i++) {
-        lines.push(`  (ai-cad-line "${lyr}" ${Number(e.points[i][0]).toFixed(2)} ${Number(e.points[i][1]).toFixed(2)} ${Number(e.points[i + 1][0]).toFixed(2)} ${Number(e.points[i + 1][1]).toFixed(2)} ox oy)`);
-      }
-      if (e.closed && e.points.length > 2) {
-        const last = e.points[e.points.length - 1];
-        const first = e.points[0];
-        lines.push(`  (ai-cad-line "${lyr}" ${Number(last[0]).toFixed(2)} ${Number(last[1]).toFixed(2)} ${Number(first[0]).toFixed(2)} ${Number(first[1]).toFixed(2)} ox oy)`);
-      }
+    } else if (e.type === 'POLYLINE' && Array.isArray(e.points) && e.points.length >= 2) {
+      const ptsLsp = e.points.map(pt => `(${Number(pt[0]).toFixed(2)} ${Number(pt[1]).toFixed(2)})`).join(' ');
+      lines.push(`  (ai-cad-pline "${lyr}" '(${ptsLsp}) ${e.closed ? 'T' : 'nil'} ox oy)`);
     } else if (e.type === 'TEXT') {
       lines.push(`  (ai-cad-text "${lyr}" ${Number(e.x).toFixed(2)} ${Number(e.y).toFixed(2)} ${Number(e.height || 100).toFixed(2)} ${Number(e.rotation || 0).toFixed(2)} "${esc(e.text)}" ox oy)`);
     } else if (e.type === 'DIM') {

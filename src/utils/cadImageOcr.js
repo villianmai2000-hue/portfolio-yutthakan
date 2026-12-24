@@ -167,6 +167,37 @@ function buildCleanInkMask(rgba, w, h, { sens = 15, removeColorStamps = true } =
     }
   }
 
+  // Directional 1-2px scan-gap bridging (repairs broken/faded thin CAD lines across H, V, and ±45° BEFORE thinning!)
+  const bridged = new Uint8Array(ink);
+  for (let y = 2; y < h - 2; y++) {
+    const row = y * w;
+    for (let x = 2; x < w - 2; x++) {
+      const idx = row + x;
+      if (ink[idx]) continue;
+      // Only bridge pixels that are at least slightly darker than pure paper (prevents bridging across real gaps!)
+      if (!isDarkBg && lum[idx] > 246) continue;
+      if (isDarkBg && lum[idx] < 18) continue;
+      // Bridge 1px gap horizontally, vertically, or diagonally
+      if (
+        (ink[idx - 1] && ink[idx + 1]) ||
+        (ink[idx - w] && ink[idx + w]) ||
+        (ink[idx - w - 1] && ink[idx + w + 1]) ||
+        (ink[idx - w + 1] && ink[idx + w - 1])
+      ) {
+        bridged[idx] = 1;
+      } else if (
+        // Bridge 2px straight H/V scan dropout on long lines
+        (ink[idx - 1] && ink[idx - 2] && ink[idx + 2] && (!isDarkBg ? lum[idx] < 236 : lum[idx] > 28)) ||
+        (ink[idx + 1] && ink[idx + 2] && ink[idx - 2] && (!isDarkBg ? lum[idx] < 236 : lum[idx] > 28)) ||
+        (ink[idx - w] && ink[idx - 2 * w] && ink[idx + 2 * w] && (!isDarkBg ? lum[idx] < 236 : lum[idx] > 28)) ||
+        (ink[idx + w] && ink[idx + 2 * w] && ink[idx - 2 * w] && (!isDarkBg ? lum[idx] < 236 : lum[idx] > 28))
+      ) {
+        bridged[idx] = 1;
+      }
+    }
+  }
+  ink.set(bridged);
+
   // Despeckle isolated 1-pixel scanner dust (0 neighbors in 8-neighborhood)
   for (let y = 2; y < h - 2; y++) {
     const row = y * w;
@@ -192,9 +223,9 @@ function maskTextComponents(ink, w, h, textBoxes = []) {
   const N = w * h;
   const visited = new Uint8Array(N);
   const queue = new Int32Array(Math.min(N, 65536));
-  const maxGlyphW = Math.round(w * 0.045);
-  const maxGlyphH = Math.round(h * 0.04);
-  const maxGlyphPixels = 700;
+  const maxGlyphW = Math.round(w * 0.028);
+  const maxGlyphH = Math.round(h * 0.024);
+  const maxGlyphPixels = 360;
 
   // Box overlap check with 4px vertical margin (captures Thai above/below vowel & tone marks too!)
   const overlapsAnyTextBox = (x0, y0, x1, y1) => {
@@ -598,8 +629,8 @@ function snapOrthoSegment(x1, y1, x2, y2) {
   return [x1, y1, x2, y2];
 }
 
-// Merge broken collinear 2-point lines (repairs tiny scan dropouts cleanly across ALL angles!)
-function mergeCollinearLines(rawLines, maxAngleDeg = 1.8, maxPerpPx = 2.4, maxGapPx = 7.5) {
+// Merge broken collinear 2-point lines (repairs scan dropouts & crossings cleanly across ALL angles!)
+function mergeCollinearLines(rawLines, maxAngleDeg = 1.6, maxPerpPx = 2.6, maxGapPx = 13) {
   if (rawLines.length <= 1) return rawLines;
   const segs = rawLines.map(l => {
     let x1 = l.x1, y1 = l.y1, x2 = l.x2, y2 = l.y2;
@@ -883,9 +914,51 @@ function cleanThaiOcrText(raw) {
   let s = String(raw || '').replace(/[\r\n\t]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
   // Remove stray space inserted before Thai combining vowels/tone marks
   s = s.replace(/\s+([\u0E31\u0E34-\u0E3A\u0E47-\u0E4E])/g, '$1');
-  // Remove spurious single-space gaps inside consecutive Thai words caused by thin scan fonts (e.g., "ภ า ค" -> "ภาค")
+  // Remove spurious single-space gaps inside consecutive Thai words caused by thin scan fonts
   s = s.replace(/([\u0E01-\u0E2E])\s([\u0E30-\u0E3A\u0E40-\u0E4E])/g, '$1$2');
-  return s.trim();
+  // Architectural Thai OCR Post-Correction Dictionary (fixes common Tesseract misreads on 6pt Angsana/Cordia blueprint text)
+  const fixes = [
+    [/ยอด[บป]ั[๊้]?น[ดล]ม/g, 'ยอดปั้นลม'],
+    [/ยอค[บป]ั้น[ดล]ม/g, 'ยอดปั้นลม'],
+    [/ไม้[บป][ีิ]ดยอดปั้นลม/g, 'ไม้ปิดยอดปั้นลม'],
+    [/ตราลัญลักษณ์/g, 'ตราสัญลักษณ์'],
+    [/ปรดมุม/g, 'ปาดมุม'],
+    [/ขนาต/g, 'ขนาด'],
+    [/สถาบัตยกรรม/g, 'สถาปัตยกรรม'],
+    [/กร้าง/g, 'กว้าง'],
+    [/ด้วน/g, 'ด้าน'],
+    [/ทาสิทอง|ทาสิทยง|ทาสีทยง/g, 'ทาสีทอง'],
+    [/แกะดาย/g, 'แกะลาย'],
+    [/ดายก้ามป[ูุ]?/g, 'ลายก้ามปู'],
+    [/ปดายเรียว/g, 'ปลายเรียว'],
+    [/นั้ว|นั้ม|นี้ว/g, 'นิ้ว'],
+    [/แนกเซาะร่อง/g, 'แนวเซาะร่อง'],
+    [/ชม\./g, 'ซม.'],
+    [/มาตรา[สศ]่วน/g, 'มาตราส่วน']
+  ];
+  for (const [re, rep] of fixes) s = s.replace(re, rep);
+  return s.replace(/^[\.,;:|_\-]+|[\.,;:|_\-]+$/g, '').trim();
+}
+
+function isLikelyGarbageOcr(txt, conf) {
+  if (!txt) return true;
+  if (/^[\|\-_.,:;'"`~\\\/=+*^()\[\]{}<>«»©•\s]+$/.test(txt)) return true;
+  const thaiCnt = (txt.match(/[\u0E00-\u0E7F]/g) || []).length;
+  const digitCnt = (txt.match(/[0-9]/g) || []).length;
+  const latinCnt = (txt.match(/[A-Za-z]/g) || []).length;
+  const goodCnt = thaiCnt + digitCnt + latinCnt;
+  if (goodCnt === 0) return true;
+  // Reject strings dominated by random symbols
+  if (goodCnt / txt.replace(/\s/g, '').length < 0.55) return true;
+  // Reject classic blueprint false positives: short random Latin letters read from gable X-beams ("AN", "A IN", "Se 0", "«7")
+  if (thaiCnt === 0 && latinCnt > 0 && digitCnt === 0 && txt.length <= 5 && conf < 72) return true;
+  // Reject garbled Thai+random lowercase Latin soup (e.g., "wma นี้ฆ 4 ffs")
+  if (thaiCnt > 0 && latinCnt >= 3 && conf < 62) return true;
+  // Single/double digit numbers (grid bubbles "6", "7", or "1:50", "0.75") are allowed if clean numeric
+  const isCleanNum = /^[+\-]?\d+(?:[.:\/]\d+)*$/.test(txt);
+  if (isCleanNum) return conf < 38;
+  if (txt.length <= 2) return conf < 68;
+  return conf < 44;
 }
 
 // Main entry: Rotate upright + Sparse Thai/English OCR + Full-Angle Centerline Blueprint Vectorizer
@@ -954,27 +1027,21 @@ export async function analyzeImageToCadWithOcr({
         for (const para of blk.paragraphs || []) {
           for (const line of para.lines || []) {
             const rawTxt = cleanThaiOcrText(line.text);
-            if (!rawTxt) continue;
             const conf = Number(line.confidence) || 0;
-            // Filter out noise symbols while keeping valid single-digit grid numbers (e.g. "6", "7")
-            if (/^[\|\-_.,:;'"`~\\\/=+*^()\[\]{}<>\s]+$/.test(rawTxt)) continue;
-            const isShort = rawTxt.length <= 2;
-            const isNumeric = /^[+\-]?\d+(?:\.\d+)?$/.test(rawTxt);
-            if (isShort && !isNumeric && conf < 55) continue;
-            if (!isShort && conf < 32) continue;
+            if (isLikelyGarbageOcr(rawTxt, conf)) continue;
 
             const bbox = line.bbox;
             if (!bbox) continue;
             const boxW = Math.max(4, bbox.x1 - bbox.x0);
             const boxH = Math.max(6, bbox.y1 - bbox.y0);
-            // Reject giant false-positive boxes that span huge blank/drawing regions
-            if (boxH > ocrH * 0.12 || boxW > ocrW * 0.45) continue;
+            // Reject giant false-positive boxes drawn over roofs/gables (architectural text is never > 4% of sheet height!)
+            if (boxH > ocrH * 0.042 || boxW > ocrW * 0.42) continue;
 
             const isVertical = boxH > boxW * 1.9 && rawTxt.length >= 2;
             const charPxH = isVertical ? boxW : boxH;
             const cadX = Number((bbox.x0 * ocrPxToMm).toFixed(1));
             const cadY = Number(((ocrH - bbox.y1) * ocrPxToMm).toFixed(1));
-            const cadH = Number(Math.max(45, Math.min(750, charPxH * 0.65 * ocrPxToMm)).toFixed(1));
+            const cadH = Number(Math.max(45, Math.min(340, charPxH * 0.62 * ocrPxToMm)).toFixed(1));
 
             textEntities.push({
               type: 'TEXT',
@@ -986,12 +1053,15 @@ export async function analyzeImageToCadWithOcr({
               text: rawTxt.slice(0, 120)
             });
 
-            textBoxesForLineCanvas.push({
-              x0: bbox.x0 * ocrToLineX,
-              y0: bbox.y0 * ocrToLineY,
-              x1: bbox.x1 * ocrToLineX,
-              y1: bbox.y1 * ocrToLineY
-            });
+            // Only mask geometry for confident text boxes so drawings are never accidentally clipped
+            if (conf >= 56 && boxH <= ocrH * 0.032) {
+              textBoxesForLineCanvas.push({
+                x0: bbox.x0 * ocrToLineX,
+                y0: bbox.y0 * ocrToLineY,
+                x1: bbox.x1 * ocrToLineX,
+                y1: bbox.y1 * ocrToLineY
+              });
+            }
           }
         }
       }
