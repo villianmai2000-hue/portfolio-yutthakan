@@ -1272,7 +1272,7 @@ app.put('/api/cad-ai/jobs/:id/entities', requireAdmin, async (req, res) => {
     }, job.scale || '1:50');
     const textCount = sanitized.entities.filter(e => e.type === 'TEXT').length;
     const vecCount = sanitized.entities.length - textCount;
-    const updated = await DataService.updateCadAiJob(job.id, {
+    const updateFields = {
       entities: sanitized.entities,
       layers: sanitized.layers,
       engine: req.body?.engine || (textCount > 0 ? 'image-trace + ocr-tha-eng' : 'image-trace'),
@@ -1280,7 +1280,14 @@ app.put('/api/cad-ai/jobs/:id/entities', requireAdmin, async (req, res) => {
       hasVectorPdf: false,
       status: 'queued',
       livePushId: Date.now()
-    });
+    };
+    if (req.body?.imageRotation !== undefined) {
+      updateFields.imageRotation = Number(req.body.imageRotation) || 0;
+    }
+    if (typeof req.body?.sourcePreview === 'string' && req.body.sourcePreview.length > 0 && req.body.sourcePreview.length < 280000) {
+      updateFields.sourcePreview = req.body.sourcePreview;
+    }
+    const updated = await DataService.updateCadAiJob(job.id, updateFields);
     res.json({ success: true, job: updated });
   } catch (err) {
     res.status(500).json({ error: err.message });

@@ -51,14 +51,19 @@ export default function CadAiStudio({ showFeedback }) {
   const [showKeyBox, setShowKeyBox] = useState(false);
   const [geminiApiKey, setGeminiApiKey] = useState(() => localStorage.getItem('yutthakan_gemini_key') || '');
   const [enableOcr, setEnableOcr] = useState(true);
+  const [paperSize, setPaperSize] = useState('A3');
+  const [detailMode, setDetailMode] = useState('high');
+  const [removeColorStamps, setRemoveColorStamps] = useState(true);
   const [manualRotation, setManualRotation] = useState(0);
   const [ocrProgress, setOcrProgress] = useState(null); // { text, percent }
 
   // 2D CAD Viewport states
   const canvasRef = useRef(null);
   const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const dragRef = useRef(null);
   const [hiddenLayers, setHiddenLayers] = useState({});
-  const [underlayOpacity, setUnderlayOpacity] = useState(0.25);
+  const [underlayOpacity, setUnderlayOpacity] = useState(0);
   const [viewMode, setViewMode] = useState('cad'); // 'cad' | 'pdf'
   const [pdfPage, setPdfPage] = useState(1);
 
@@ -168,15 +173,20 @@ export default function CadAiStudio({ showFeedback }) {
       const ocrRes = await analyzeImageToCadWithOcr({
         imageUrl: objectUrl,
         rotationDeg: rotDeg,
-        scale: job.scale || scale || '1:100',
-        enableOcr: true,
+        scale: job.scale || scale || '1:50',
+        paperSize,
+        detailMode,
+        removeColorStamps,
+        enableOcr,
         onProgress: (text, percent) => setOcrProgress({ text, percent })
       });
 
       const saved = await api.saveCadAiEntities(job.id, {
         entities: ocrRes.entities,
-        engine: ocrRes.textCount > 0 ? 'image-trace + ocr-tha-eng' : 'image-trace',
-        summary: `แกะเส้น CAD จากภาพ ${ocrRes.lineCount.toLocaleString()} เส้น + อ่านตัวหนังสือ (ไทย/อังกฤษ) ${ocrRes.textCount.toLocaleString()} รายการ`
+        imageRotation: rotDeg,
+        sourcePreview: ocrRes.previewDataUrl && ocrRes.previewDataUrl.length < 260000 ? ocrRes.previewDataUrl : undefined,
+        engine: ocrRes.textCount > 0 ? `full-angle-v2 (${paperSize}/${detailMode}) + ocr-tha-eng` : `full-angle-v2 (${paperSize}/${detailMode})`,
+        summary: `แกะเส้นเต็มมุม ${ocrRes.lineCount.toLocaleString()} ชิ้นส่วน (วงกลม ${ocrRes.circleCount || 0}) + ตัวหนังสือ ${ocrRes.textCount.toLocaleString()} รายการ`
       });
 
       if (saved?.job) {
@@ -188,9 +198,10 @@ export default function CadAiStudio({ showFeedback }) {
         setSelectedJob(mergedJob);
         setViewMode('cad');
         setZoom(1);
+        setPan({ x: 0, y: 0 });
         setHiddenLayers({});
         await loadJobs(true);
-        showFeedback?.('success', `อ่านตัวหนังสือ (ไทย/อังกฤษ) ${ocrRes.textCount} รายการ + แกะเส้น CAD ${ocrRes.lineCount} เส้น สำเร็จ! พร้อมโหลด .DXF/.LSP หรือสั่ง AI_DRAW ใน AutoCAD 2022 แล้ว`);
+        showFeedback?.('success', `แกะเส้น CAD ครบทุกมุม ${ocrRes.lineCount.toLocaleString()} ชิ้นส่วน + ตัวหนังสือ ${ocrRes.textCount} รายการ สำเร็จ! พร้อมโหลด .DXF/.LSP หรือสั่ง AI_DRAW ใน AutoCAD 2022 แล้ว`);
       }
     } catch (err) {
       showFeedback?.('error', 'อ่านภาพ/ตัวหนังสือ OCR ไม่สำเร็จ: ' + err.message);
@@ -215,6 +226,9 @@ export default function CadAiStudio({ showFeedback }) {
           imageUrl: uploadedFile.dataUrl,
           rotationDeg: manualRotation,
           scale,
+          paperSize,
+          detailMode,
+          removeColorStamps,
           enableOcr,
           onProgress: (text, percent) => setOcrProgress({ text, percent })
         });
@@ -384,8 +398,8 @@ export default function CadAiStudio({ showFeedback }) {
     const baseScale = Math.min((W - pad * 2) / spanX, (H - pad * 2) / spanY) * zoom;
     const cx = (minX + maxX) / 2;
     const cy = (minY + maxY) / 2;
-    const tx = (x) => W / 2 + (x - cx) * baseScale;
-    const ty = (y) => H / 2 - (y - cy) * baseScale;
+    const tx = (x) => W / 2 + pan.x + (x - cx) * baseScale;
+    const ty = (y) => H / 2 + pan.y - (y - cy) * baseScale;
 
     const drawEntities = () => {
       // Origin UCS Icon (X Red, Y Green)
@@ -399,8 +413,8 @@ export default function CadAiStudio({ showFeedback }) {
         const color = getLayerColor(e.layer, selectedJob.layers);
         ctx.strokeStyle = color;
         ctx.fillStyle = color;
-        ctx.lineWidth = e.layer === 'A-WALL' || e.layer === 'S-CONC' ? 1.8 : e.layer === 'S-REBAR' ? 1.6 : 1.1;
-        if (e.layer === 'A-GRID') ctx.setLineDash([8, 4, 2, 4]);
+        ctx.lineWidth = e.layer === 'S-CONC' ? 1.45 : e.layer === 'A-WALL' ? 1.15 : e.layer === 'S-REBAR' ? 1.4 : 0.95;
+        if (e.layer === 'A-GRID' && e.type === 'LINE') ctx.setLineDash([8, 4, 2, 4]);
         else ctx.setLineDash([]);
 
         if (e.type === 'LINE') {
@@ -427,7 +441,7 @@ export default function CadAiStudio({ showFeedback }) {
           ctx.stroke();
         } else if (e.type === 'TEXT') {
           ctx.setLineDash([]);
-          const fontPx = Math.max(7, Math.min(18, (e.height || 100) * baseScale * 1.05));
+          const fontPx = Math.max(5.5, Math.min(16, (e.height || 100) * baseScale * 0.85));
           ctx.font = `600 ${fontPx}px Tahoma, sans-serif`;
           ctx.textAlign = 'left';
           const sx = tx(e.x);
@@ -484,7 +498,7 @@ export default function CadAiStudio({ showFeedback }) {
     } else {
       drawEntities();
     }
-  }, [selectedJob, zoom, hiddenLayers, underlayOpacity, viewMode]);
+  }, [selectedJob, zoom, pan, hiddenLayers, underlayOpacity, viewMode]);
 
   return (
     <div className="space-y-5">
@@ -703,29 +717,67 @@ export default function CadAiStudio({ showFeedback }) {
             ))}
           </div>
 
-          {/* OCR & Rotation Controls for Images and Scanned PDFs */}
-          <div className="p-2.5 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-            <label className="flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={enableOcr}
-                onChange={(e) => setEnableOcr(e.target.checked)}
-                className="accent-emerald-600 rounded"
-              />
-              <span>🔤 อ่านตัวหนังสือไทย/อังกฤษ (OCR ฟรี) จากรูปภาพ & PDF สแกน</span>
-            </label>
-            <div className="flex items-center gap-1.5">
-              <RotateCw className="w-3.5 h-3.5 text-slate-400" />
-              <select
-                value={manualRotation}
-                onChange={(e) => setManualRotation(Number(e.target.value))}
-                className="px-2 py-0.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[11px] font-semibold"
-              >
-                <option value={0}>หมุน: อัตโนมัติ (0°)</option>
-                <option value={90}>หมุนขวา 90°</option>
-                <option value={180}>กลับหัว 180°</option>
-                <option value={270}>หมุนซ้าย 90° (270°)</option>
-              </select>
+          {/* OCR, Vectorizer Precision, Paper Size & Stamp Filter Controls */}
+          <div className="p-3 rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 space-y-2.5 text-[11px]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={enableOcr}
+                  onChange={(e) => setEnableOcr(e.target.checked)}
+                  className="accent-emerald-600 rounded"
+                />
+                <span>🔤 อ่านตัวหนังสือไทย/อังกฤษ (OCR ฟรี)</span>
+              </label>
+              <label className="flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200 cursor-pointer" title="ลบตราประทับสีน้ำเงิน/แดงและลายเซ็นหมึกน้ำเงินออกอัตโนมัติก่อนแกะเส้น">
+                <input
+                  type="checkbox"
+                  checked={removeColorStamps}
+                  onChange={(e) => setRemoveColorStamps(e.target.checked)}
+                  className="accent-emerald-600 rounded"
+                />
+                <span>🧹 ลบตราประทับ/ลายเซ็นสี</span>
+              </label>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <span className="block text-[10px] font-bold text-slate-500 mb-0.5">ขนาดกระดาษแบบ</span>
+                <select
+                  value={paperSize}
+                  onChange={(e) => setPaperSize(e.target.value)}
+                  className="w-full px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[11px] font-semibold"
+                >
+                  <option value="A3">A3 (420×297)</option>
+                  <option value="A1">A1 (841×594)</option>
+                  <option value="A2">A2 (594×420)</option>
+                  <option value="A4">A4 (297×210)</option>
+                </select>
+              </div>
+              <div>
+                <span className="block text-[10px] font-bold text-slate-500 mb-0.5">ความละเอียดเส้น</span>
+                <select
+                  value={detailMode}
+                  onChange={(e) => setDetailMode(e.target.value)}
+                  className="w-full px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[11px] font-semibold"
+                >
+                  <option value="high">ละเอียดสูง (ทุกมุม/โค้ง)</option>
+                  <option value="standard">มาตรฐาน (สมดุล)</option>
+                  <option value="clean">เฉพาะเส้นหลัก</option>
+                </select>
+              </div>
+              <div>
+                <span className="block text-[10px] font-bold text-slate-500 mb-0.5">หมุนภาพต้นฉบับ</span>
+                <select
+                  value={manualRotation}
+                  onChange={(e) => setManualRotation(Number(e.target.value))}
+                  className="w-full px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-[11px] font-semibold"
+                >
+                  <option value={0}>อัตโนมัติ (0°)</option>
+                  <option value={90}>หมุนขวา 90°</option>
+                  <option value={180}>กลับหัว 180°</option>
+                  <option value={270}>หมุนซ้าย 90°</option>
+                </select>
+              </div>
             </div>
           </div>
 
@@ -892,15 +944,15 @@ export default function CadAiStudio({ showFeedback }) {
               )}
               <button
                 type="button"
-                onClick={() => setZoom(z => Math.min(4, Number((z + 0.25).toFixed(2))))}
+                onClick={() => setZoom(z => Math.min(8, Number((z + 0.35).toFixed(2))))}
                 className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200"
-                title="ขยาย (Zoom In)"
+                title="ขยาย (Zoom In — หรือเลื่อนลูกกลิ้งเมาส์บนแบบ)"
               >
                 <ZoomIn className="w-4 h-4" />
               </button>
               <button
                 type="button"
-                onClick={() => setZoom(z => Math.max(0.4, Number((z - 0.25).toFixed(2))))}
+                onClick={() => setZoom(z => Math.max(0.4, Number((z - 0.35).toFixed(2))))}
                 className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200"
                 title="ย่อ (Zoom Out)"
               >
@@ -908,7 +960,7 @@ export default function CadAiStudio({ showFeedback }) {
               </button>
               <button
                 type="button"
-                onClick={() => setZoom(1)}
+                onClick={() => { setZoom(1); setPan({ x: 0, y: 0 }); }}
                 className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200"
                 title="พอดีจอ (Zoom Extents)"
               >
@@ -921,7 +973,7 @@ export default function CadAiStudio({ showFeedback }) {
                   onChange={(e) => setAutoSync(e.target.checked)}
                   className="accent-emerald-500"
                 />
-                <span>Live 5s</span>
+                <span>Live 15s</span>
               </label>
             </div>
           </div>
@@ -932,14 +984,35 @@ export default function CadAiStudio({ showFeedback }) {
               <iframe
                 src={api.getCadAiPdfUrl(selectedJob.id)}
                 title={selectedJob.title}
-                className="w-full h-[340px] sm:h-[420px] bg-white block"
+                className="w-full h-[360px] sm:h-[460px] bg-white block"
               />
             ) : (
               <canvas
                 ref={canvasRef}
-                width={860}
-                height={460}
-                className="w-full h-[340px] sm:h-[420px] object-contain block"
+                width={1280}
+                height={780}
+                onMouseDown={(e) => {
+                  dragRef.current = { x: e.clientX, y: e.clientY, px: pan.x, py: pan.y };
+                }}
+                onMouseMove={(e) => {
+                  if (!dragRef.current) return;
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const sx = 1280 / Math.max(1, rect.width);
+                  const sy = 780 / Math.max(1, rect.height);
+                  setPan({
+                    x: dragRef.current.px + (e.clientX - dragRef.current.x) * sx,
+                    y: dragRef.current.py + (e.clientY - dragRef.current.y) * sy
+                  });
+                }}
+                onMouseUp={() => { dragRef.current = null; }}
+                onMouseLeave={() => { dragRef.current = null; }}
+                onWheel={(e) => {
+                  e.preventDefault();
+                  const factor = e.deltaY < 0 ? 1.18 : 0.85;
+                  setZoom(z => Math.max(0.4, Math.min(8, Number((z * factor).toFixed(2)))));
+                }}
+                className="w-full h-[360px] sm:h-[460px] object-contain block cursor-grab active:cursor-grabbing"
+                title="ลากเพื่อเลื่อนแบบ (Pan) • หมุนลูกกลิ้งเมาส์เพื่อซูมเข้า-ออก"
               />
             )}
             {selectedJob?.sourcePreview && (
@@ -1058,7 +1131,7 @@ export default function CadAiStudio({ showFeedback }) {
                 return (
                   <div
                     key={job.id}
-                    onClick={() => { setSelectedJob(job); setZoom(1); }}
+                    onClick={() => { setSelectedJob(job); setZoom(1); setPan({ x: 0, y: 0 }); }}
                     className={`p-3 rounded-2xl border cursor-pointer transition-all flex items-center justify-between gap-3 ${
                       isSelected
                         ? 'bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-500 shadow-sm'
