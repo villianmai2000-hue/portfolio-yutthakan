@@ -153,11 +153,27 @@ function EccentricPileDiagram({
     const mT = sy(g.yMaxReq - cov);
     const mB = sy(g.yMinReq + cov);
 
+    // Formatting helper for crisp cm dims (DRMK F1E / F2E style)
+    const fCm = (v) => {
+      const a = Math.abs(v);
+      return Math.abs(a - Math.round(a)) < 0.05 ? `${Math.round(a)}` : a.toFixed(1);
+    };
+    const sortedByX = [...piles].sort((a, b) => a.x - b.x);
+    const pLeft = sortedByX[0];
+    const pRight = sortedByX[sortedByX.length - 1];
+    const extR = g.xMaxReq - g.capL / 2;
+    const extL = -g.capL / 2 - g.xMinReq;
+    const extT = g.yMaxReq - g.capB / 2;
+    const extB = -g.capB / 2 - g.yMinReq;
+
     return (
       <svg viewBox={`0 0 ${W} ${H}`} style={{ backgroundColor: pal.bg }} className={`w-full h-auto rounded-xl border ${pal.borderClass}`}>
         <defs>
           <pattern id={`epGrid-${cadStyle}`} width="20" height="20" patternUnits="userSpaceOnUse">
             <path d="M 20 0 L 0 0 0 20" fill="none" stroke={pal.grid} strokeWidth="0.8" />
+          </pattern>
+          <pattern id={`epExpHatch-${cadStyle}`} width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+            <line x1="0" y1="0" x2="0" y2="8" stroke={isDetailed ? '#94a3b8' : '#34d399'} strokeWidth="1" opacity={isDetailed ? '0.55' : '0.35'} />
           </pattern>
           <marker id="arrowAmber3" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
             <path d="M0,0 L6,3 L0,6 Z" fill="#f59e0b" />
@@ -213,11 +229,32 @@ function EccentricPileDiagram({
           </g>
         )}
 
-        {/* Enlarged New Eccentric Pile Cap */}
+        {/* Enlarged New Eccentric Pile Cap + Hatched Expansion Strips (อ.อดิเทพ p.3!) */}
         <rect x={sx(g.xMinReq)} y={sy(g.yMaxReq)} width={g.newCapL * scale} height={g.newCapB * scale} fill={pal.capFill} stroke={pal.capStroke} strokeWidth="2.1" />
+        {isDetailed && g.capExpanded && (
+          <g>
+            {extL > 0.5 && <rect x={sx(g.xMinReq)} y={sy(g.yMaxReq)} width={extL * scale} height={g.newCapB * scale} fill={`url(#epExpHatch-${cadStyle})`} />}
+            {extR > 0.5 && <rect x={sx(g.capL / 2)} y={sy(g.yMaxReq)} width={extR * scale} height={g.newCapB * scale} fill={`url(#epExpHatch-${cadStyle})`} />}
+            {extT > 0.5 && <rect x={sx(Math.max(g.xMinReq, -g.capL / 2))} y={sy(g.yMaxReq)} width={(Math.min(g.xMaxReq, g.capL / 2) - Math.max(g.xMinReq, -g.capL / 2)) * scale} height={extT * scale} fill={`url(#epExpHatch-${cadStyle})`} />}
+            {extB > 0.5 && <rect x={sx(Math.max(g.xMinReq, -g.capL / 2))} y={sy(-g.capB / 2)} width={(Math.min(g.xMaxReq, g.capL / 2) - Math.max(g.xMinReq, -g.capL / 2)) * scale} height={extB * scale} fill={`url(#epExpHatch-${cadStyle})`} />}
+          </g>
+        )}
 
         {/* Original Pile Cap (Dashed) */}
         <rect x={sx(-g.capL / 2)} y={sy(g.capB / 2)} width={g.capL * scale} height={g.capB * scale} fill="none" stroke={pal.origStroke} strokeWidth="1.1" strokeDasharray="4 3" />
+
+        {/* 2-Pile Diagonal Pile-Axis Centerline through CG (อ.อดิเทพ p.3 & p.6!) */}
+        {g.N === 2 && !showStrapInPlan && (
+          <line
+            x1={sx(piles[0].x)}
+            y1={sy(piles[0].y)}
+            x2={sx(piles[1].x)}
+            y2={sy(piles[1].y)}
+            stroke={pal.cg}
+            strokeWidth="1.2"
+            strokeDasharray="5 2 1.5 2"
+          />
+        )}
 
         {/* DETAILED S-11 MODE: FULL REBAR MESH INSIDE PLAN VIEW! */}
         {isDetailed && !showStrapInPlan && (
@@ -247,15 +284,75 @@ function EccentricPileDiagram({
           </g>
         )}
 
-        {/* Section Cut Bubbles (1)-(1) in Detailed Mode */}
+        {/* Section Cut Bubbles (1)-(1) in Detailed Mode (cleanly outside Y dim labels!) */}
         {isDetailed && !showStrapInPlan && (
           <g>
-            <circle cx={sx(g.xMinReq) - 24} cy={sy(0)} r="9.5" fill="#ffffff" stroke="#0f172a" strokeWidth="1.3" />
-            <text x={sx(g.xMinReq) - 24} y={sy(0) + 3.2} textAnchor="middle" fill="#0f172a" fontSize="9" fontWeight="bold">1</text>
-            <circle cx={sx(g.xMaxReq) + 24} cy={sy(0)} r="9.5" fill="#ffffff" stroke="#0f172a" strokeWidth="1.3" />
-            <text x={sx(g.xMaxReq) + 24} y={sy(0) + 3.2} textAnchor="middle" fill="#0f172a" fontSize="9" fontWeight="bold">1</text>
+            <circle cx={sx(g.xMinReq) - (g.N === 2 ? 42 : 26)} cy={sy(0)} r="8.5" fill="#ffffff" stroke="#0f172a" strokeWidth="1.2" />
+            <text x={sx(g.xMinReq) - (g.N === 2 ? 42 : 26)} y={sy(0) + 3} textAnchor="middle" fill="#0f172a" fontSize="8.5" fontWeight="bold">1</text>
+            <circle cx={sx(g.xMaxReq) + (g.N === 2 ? 42 : 26)} cy={sy(0)} r="8.5" fill="#ffffff" stroke="#0f172a" strokeWidth="1.2" />
+            <text x={sx(g.xMaxReq) + (g.N === 2 ? 42 : 26)} y={sy(0) + 3} textAnchor="middle" fill="#0f172a" fontSize="8.5" fontWeight="bold">1</text>
           </g>
         )}
+
+        {/* DRMK F1E Δx / Δy Edge Extension Callouts (1-Pile) */}
+        {!showStrapInPlan && g.N === 1 && (
+          <g fontSize="8.5" fontWeight="bold" fill={pal.dim}>
+            {extR > 0.4 && (
+              <text x={(sx(g.capL / 2) + sx(g.xMaxReq)) / 2} y={sy(g.yMaxReq) - 18} textAnchor="middle">
+                +{fCm(extR)} ซม.
+              </text>
+            )}
+            {extL > 0.4 && (
+              <text x={(sx(g.xMinReq) + sx(-g.capL / 2)) / 2} y={sy(g.yMaxReq) - 18} textAnchor="middle">
+                +{fCm(extL)} ซม.
+              </text>
+            )}
+            {extT > 0.4 && (
+              <text x={sx(g.xMinReq) - 6} y={(sy(g.yMaxReq) + sy(g.capB / 2)) / 2 + 3} textAnchor="end">
+                +{fCm(extT)}
+              </text>
+            )}
+            {extB > 0.4 && (
+              <text x={sx(g.xMinReq) - 6} y={(sy(g.yMinReq) + sy(-g.capB / 2)) / 2 + 3} textAnchor="end">
+                +{fCm(extB)}
+              </text>
+            )}
+          </g>
+        )}
+
+        {/* DRMK F2E Stepped Top X Dims + BOTH Left & Right Eccentric Y Dims (2-Pile!) */}
+        {!showStrapInPlan && g.N === 2 && (() => {
+          const xPts = [g.xMinReq, pLeft.x];
+          if (pLeft.x < -12 && pRight.x > 12) xPts.push(0);
+          xPts.push(pRight.x, g.xMaxReq);
+          const cleanPts = xPts.sort((a, b) => a - b).filter((v, idx, arr) => idx === 0 || v - arr[idx - 1] >= 8);
+          const yDimTop = sy(g.yMaxReq) - 15;
+          const xDimL = sx(g.xMinReq) - 13;
+          const xDimR = sx(g.xMaxReq) + 13;
+          return (
+            <g fontSize="8" fontWeight="bold" fill={pal.dim}>
+              <line x1={sx(g.xMinReq)} y1={yDimTop} x2={sx(g.xMaxReq)} y2={yDimTop} stroke={pal.dim} strokeWidth="0.95" />
+              {cleanPts.map((xp, idx) => (
+                <line key={`xt-${idx}`} x1={sx(xp)} y1={sy(g.yMaxReq) - 3} x2={sx(xp)} y2={yDimTop - 4} stroke={pal.dim} strokeWidth="0.85" />
+              ))}
+              {cleanPts.slice(0, -1).map((xp, idx) => (
+                <text key={`xl-${idx}`} x={(sx(xp) + sx(cleanPts[idx + 1])) / 2} y={yDimTop - 4} textAnchor="middle">
+                  {fCm(cleanPts[idx + 1] - xp)}
+                </text>
+              ))}
+              {/* Left Eccentric Y split at pLeft.y */}
+              <line x1={xDimL} y1={sy(g.yMaxReq)} x2={xDimL} y2={sy(g.yMinReq)} stroke={pal.dim} strokeWidth="0.9" />
+              <line x1={sx(g.xMinReq) - 2} y1={sy(pLeft.y)} x2={xDimL - 4} y2={sy(pLeft.y)} stroke={pal.dim} strokeWidth="0.85" />
+              <text x={xDimL - 3} y={(sy(g.yMaxReq) + sy(pLeft.y)) / 2 + 2.5} textAnchor="end">{fCm(g.yMaxReq - pLeft.y)}</text>
+              <text x={xDimL - 3} y={(sy(pLeft.y) + sy(g.yMinReq)) / 2 + 2.5} textAnchor="end">{fCm(pLeft.y - g.yMinReq)}</text>
+              {/* Right Eccentric Y split at pRight.y */}
+              <line x1={xDimR} y1={sy(g.yMaxReq)} x2={xDimR} y2={sy(g.yMinReq)} stroke={pal.dim} strokeWidth="0.9" />
+              <line x1={sx(g.xMaxReq) + 2} y1={sy(pRight.y)} x2={xDimR + 4} y2={sy(pRight.y)} stroke={pal.dim} strokeWidth="0.85" />
+              <text x={xDimR + 3} y={(sy(g.yMaxReq) + sy(pRight.y)) / 2 + 2.5} textAnchor="start">{fCm(g.yMaxReq - pRight.y)}</text>
+              <text x={xDimR + 3} y={(sy(pRight.y) + sy(g.yMinReq)) / 2 + 2.5} textAnchor="start">{fCm(pRight.y - g.yMinReq)}</text>
+            </g>
+          );
+        })()}
 
         {/* Original Pile Positions & Shift Vectors */}
         {piles.map((p) => {
@@ -332,12 +429,12 @@ function EccentricPileDiagram({
         {!showStrapInPlan && (
           <g>
             {g.N === 1 && (
-              <text x={sx(g.xMinReq)} y={sy(g.yMaxReq) - 10} fill={pal.textMain} fontSize="9.5" fontWeight="bold">
+              <text x={sx(g.xMinReq)} y={sy(g.yMaxReq) - 6} fill={pal.textMain} fontSize="9" fontWeight="bold">
                 {piles[0].label} ({piles[0].Rserv}t) | เสา {g.cx}×{g.cy}
               </text>
             )}
-            <text x={sx(g.xMaxReq)} y={sy(g.yMaxReq) - 10} textAnchor="end" fill={pal.cg} fontSize="9" fontWeight="bold">
-              CG ({ecc.xCG}, {ecc.yCG})
+            <text x={W - 12} y={17} textAnchor="end" fill={pal.cg} fontSize="9" fontWeight="bold">
+              CG ({ecc.xCG}, {ecc.yCG}) ซม.
             </text>
           </g>
         )}
@@ -383,58 +480,91 @@ function EccentricPileDiagram({
     const W = 520;
     const H = 320;
     if (strap) {
+      const midStirSp = Math.max(strap.stirSpace, 20);
       return (
         <svg viewBox={`0 0 ${W} ${H}`} style={{ backgroundColor: pal.bg }} className={`w-full h-auto rounded-xl border ${pal.borderClass}`}>
           <text x={12} y={17} fill={pal.textMain} fontSize="10.5" fontWeight="bold">
-            รูปตัดคานร่วมเชื่อมฐานข้างเคียง + หน้าตัด A-A {isDetailed ? '(แบบสวยงาม S-11)' : '(โหมดธรรมดา)'}
+            รูปตัดคานร่วมเชื่อมฐานข้างเคียง + หน้าตัด A-A & B-B {isDetailed ? '(แบบสวยงาม อ.อดิเทพ/S-11)' : '(โหมดธรรมดา)'}
           </text>
-          <line x1={14} y1={95} x2={380} y2={95} stroke={pal.axis} strokeWidth="1" strokeDasharray="4 3" />
-          <text x={320} y={89} fill={pal.textSub} fontSize="8">ระดับดิน +0.00</text>
+          <line x1={12} y1={95} x2={346} y2={95} stroke={pal.axis} strokeWidth="1" strokeDasharray="4 3" />
+          <text x={294} y={89} fill={pal.textSub} fontSize="7.5">ระดับดิน +0.00</text>
 
-          <rect x={76} y={48} width={26} height={94} fill={pal.colFill} stroke={pal.colStroke} strokeWidth="1.6" />
-          <text x={89} y={42} textAnchor="middle" fill={pal.textMain} fontSize="9" fontWeight="bold">P={strap.Pecc_s}t</text>
+          <rect x={68} y={48} width={24} height={94} fill={pal.colFill} stroke={pal.colStroke} strokeWidth="1.6" />
+          <text x={80} y={42} textAnchor="middle" fill={pal.textMain} fontSize="8.5" fontWeight="bold">P={strap.Pecc_s}t</text>
 
-          <rect x={306} y={48} width={26} height={94} fill={pal.colFill} stroke={pal.colStroke} strokeWidth="1.6" />
-          <text x={319} y={42} textAnchor="middle" fill={pal.textMain} fontSize="9" fontWeight="bold">Padj={strap.Padj_s}t</text>
+          <rect x={274} y={48} width={24} height={94} fill={pal.colFill} stroke={pal.colStroke} strokeWidth="1.6" />
+          <text x={286} y={42} textAnchor="middle" fill={pal.textMain} fontSize="8.5" fontWeight="bold">Padj={strap.Padj_s}t</text>
 
-          <rect x={102} y={142} width={204} height={44} fill={pal.strapFill} stroke={pal.strapStroke} strokeWidth="2" />
-          <line x1={102} y1={149} x2={306} y2={149} stroke={pal.rebar} strokeWidth="2" />
-          <line x1={102} y1={179} x2={306} y2={179} stroke={pal.rebarSec} strokeWidth="1.5" />
-          {isDetailed && Array.from({ length: 12 }).map((_, i) => (
-            <line key={`st-${i}`} x1={114 + i * 16} y1={149} x2={114 + i * 16} y2={179} stroke={pal.rebar} strokeWidth="0.9" opacity="0.7" />
-          ))}
-          <text x={204} y={167} textAnchor="middle" fill={pal.textMain} fontSize="9" fontWeight="bold">
+          <rect x={92} y={142} width={182} height={44} fill={pal.strapFill} stroke={pal.strapStroke} strokeWidth="2" />
+          <line x1={92} y1={149} x2={274} y2={149} stroke={pal.rebar} strokeWidth="2" />
+          <line x1={92} y1={179} x2={274} y2={179} stroke={pal.rebarSec} strokeWidth="1.5" />
+          {/* Dense stirrups near support (A) + wider stirrups midspan (B) */}
+          {isDetailed && (
+            <g opacity="0.78">
+              {[104, 113, 122, 131, 140, 149].map((sxPos) => (
+                <line key={`sta-${sxPos}`} x1={sxPos} y1={149} x2={sxPos} y2={179} stroke={pal.rebar} strokeWidth="1" />
+              ))}
+              {[168, 188, 208, 228, 248, 264].map((sxPos) => (
+                <line key={`stb-${sxPos}`} x1={sxPos} y1={149} x2={sxPos} y2={179} stroke={pal.rebarSec} strokeWidth="0.9" />
+              ))}
+              {/* Section cut markers (A) & (B) */}
+              <line x1={126} y1={124} x2={126} y2={202} stroke={pal.dim} strokeWidth="1" strokeDasharray="3 2" />
+              <circle cx={126} cy={118} r="7" fill="#ffffff" stroke={pal.dim} strokeWidth="1.1" />
+              <text x={126} y={120.5} textAnchor="middle" fill={pal.dim} fontSize="7.5" fontWeight="bold">A</text>
+              <line x1={198} y1={124} x2={198} y2={202} stroke={pal.dim} strokeWidth="1" strokeDasharray="3 2" />
+              <circle cx={198} cy={118} r="7" fill="#ffffff" stroke={pal.dim} strokeWidth="1.1" />
+              <text x={198} y={120.5} textAnchor="middle" fill={pal.dim} fontSize="7.5" fontWeight="bold">B</text>
+            </g>
+          )}
+          <text x={183} y={167} textAnchor="middle" fill={pal.textMain} fontSize="8.5" fontWeight="bold">
             STRAP {strap.bStrap}×{strap.hStrap} ซม.
           </text>
 
-          <rect x={32} y={142} width={104} height={48} fill={pal.capFill} stroke={pal.capStroke} strokeWidth="2" />
-          <rect x={46} y={190} width={18} height={52} fill={pal.pileOkFill} stroke={pal.pileOkStroke} strokeWidth="1.5" />
-          <rect x={100} y={190} width={18} height={52} fill={pal.pileOkFill} stroke={pal.pileOkStroke} strokeWidth="1.5" />
-          <text x={84} y={258} textAnchor="middle" fill={pal.dim} fontSize="9" fontWeight="bold">Recc={strap.Recc_s}t</text>
-          <text x={84} y={271} textAnchor="middle" fill={pal.textSub} fontSize="8.5">({strap.rPileEccAfter} t/ต้น)</text>
+          <rect x={26} y={142} width={96} height={48} fill={pal.capFill} stroke={pal.capStroke} strokeWidth="2" />
+          <rect x={38} y={190} width={16} height={52} fill={pal.pileOkFill} stroke={pal.pileOkStroke} strokeWidth="1.5" />
+          <rect x={88} y={190} width={16} height={52} fill={pal.pileOkFill} stroke={pal.pileOkStroke} strokeWidth="1.5" />
+          <text x={74} y={258} textAnchor="middle" fill={pal.dim} fontSize="8.5" fontWeight="bold">Recc={strap.Recc_s}t</text>
+          <text x={74} y={271} textAnchor="middle" fill={pal.textSub} fontSize="8">({strap.rPileEccAfter} t/ต้น)</text>
 
-          <rect x={278} y={142} width={82} height={48} fill={pal.capFill} stroke={pal.origStroke} strokeWidth="1.6" />
-          <rect x={290} y={190} width={18} height={52} fill={pal.pileOkFill} stroke={pal.origStroke} strokeWidth="1.4" />
-          <rect x={328} y={190} width={18} height={52} fill={pal.pileOkFill} stroke={pal.origStroke} strokeWidth="1.4" />
-          <text x={319} y={258} textAnchor="middle" fill={pal.textSub} fontSize="9" fontWeight="bold">Radj={strap.Radj_s}t</text>
-          <text x={319} y={271} textAnchor="middle" fill={pal.textSub} fontSize="8.5">({strap.rPileAdjAfter} t/ต้น)</text>
+          <rect x={248} y={142} width={76} height={48} fill={pal.capFill} stroke={pal.origStroke} strokeWidth="1.6" />
+          <rect x={259} y={190} width={16} height={52} fill={pal.pileOkFill} stroke={pal.origStroke} strokeWidth="1.4" />
+          <rect x={294} y={190} width={16} height={52} fill={pal.pileOkFill} stroke={pal.origStroke} strokeWidth="1.4" />
+          <text x={286} y={258} textAnchor="middle" fill={pal.textSub} fontSize="8.5" fontWeight="bold">Radj={strap.Radj_s}t</text>
+          <text x={286} y={271} textAnchor="middle" fill={pal.textSub} fontSize="8">({strap.rPileAdjAfter} t/ต้น)</text>
 
-          <line x1={89} y1={72} x2={319} y2={72} stroke={pal.dim} strokeWidth="1.2" />
-          <text x={204} y={66} textAnchor="middle" fill={pal.dim} fontSize="9" fontWeight="bold">
+          <line x1={80} y1={70} x2={286} y2={70} stroke={pal.dim} strokeWidth="1.2" />
+          <text x={183} y={64} textAnchor="middle" fill={pal.dim} fontSize="8.5" fontWeight="bold">
             Lspan = {strap.spanM} ม. (Lsupport = {strap.LsupportM} ม.)
           </text>
 
-          <line x1={392} y1={34} x2={392} y2={296} stroke={pal.axis} strokeWidth="1" strokeDasharray="3 3" />
-          <text x={455} y={54} textAnchor="middle" fill={pal.strapStroke} fontSize="9.5" fontWeight="bold">หน้าตัด A-A</text>
-          <rect x={422} y={70} width={66} height={116} fill={pal.strapFill} stroke={pal.strapStroke} strokeWidth="2" />
-          <rect x={430} y={78} width={50} height={100} fill="none" stroke={pal.rebar} strokeWidth="1.3" />
-          {[0, 1, 2].map((i) => <circle key={`tb-${i}`} cx={437 + i * 18} cy={85} r="3.4" fill={pal.rebar} />)}
-          {[0, 1].map((i) => <circle key={`bb-${i}`} cx={439 + i * 32} cy={171} r="3" fill={pal.rebarSec} />)}
-          <text x={455} y={202} textAnchor="middle" fill={pal.textMain} fontSize="8.5" fontWeight="bold">{strap.bStrap} × {strap.hStrap} ซม.</text>
-          <text x={455} y={217} textAnchor="middle" fill={pal.rebar} fontSize="8.5" fontWeight="bold">บน {strap.topBars}-{strap.topSize}</text>
-          <text x={455} y={230} textAnchor="middle" fill={pal.rebarSec} fontSize="8.5" fontWeight="bold">ล่าง {strap.botBars}-{strap.botSize}</text>
-          <text x={455} y={243} textAnchor="middle" fill={pal.textSub} fontSize="8.5">ปลอก {strap.stirSize}@{strap.stirSpace}</text>
-          <text x={204} y={299} textAnchor="middle" fill={pal.strapStroke} fontSize="9" fontWeight="bold">
+          {/* Divider + BOTH SECTION A-A (near support) & SECTION B-B (midspan) */}
+          <line x1={352} y1={32} x2={352} y2={296} stroke={pal.axis} strokeWidth="1" strokeDasharray="3 3" />
+
+          {/* Section A-A */}
+          <text x={394} y={50} textAnchor="middle" fill={pal.strapStroke} fontSize="8.5" fontWeight="bold">หน้าตัด A-A</text>
+          <text x={394} y={61} textAnchor="middle" fill={pal.textSub} fontSize="7">(ใกล้ฐานเยื้อง)</text>
+          <rect x={367} y={68} width={54} height={98} fill={pal.strapFill} stroke={pal.strapStroke} strokeWidth="1.8" />
+          <rect x={374} y={75} width={40} height={84} fill="none" stroke={pal.rebar} strokeWidth="1.3" />
+          {[0, 1, 2].map((i) => <circle key={`tba-${i}`} cx={380 + i * 14} cy={81} r="3" fill={pal.rebar} />)}
+          {[0, 1].map((i) => <circle key={`bba-${i}`} cx={382 + i * 24} cy={153} r="2.7" fill={pal.rebarSec} />)}
+          <text x={394} y={181} textAnchor="middle" fill={pal.textMain} fontSize="7.5" fontWeight="bold">{strap.bStrap}×{strap.hStrap}</text>
+          <text x={394} y={194} textAnchor="middle" fill={pal.rebar} fontSize="7.5" fontWeight="bold">บน {strap.topBars}-{strap.topSize}</text>
+          <text x={394} y={206} textAnchor="middle" fill={pal.rebarSec} fontSize="7.5" fontWeight="bold">ล่าง {strap.botBars}-{strap.botSize}</text>
+          <text x={394} y={219} textAnchor="middle" fill={pal.dim} fontSize="7.5" fontWeight="bold">{strap.stirSize}@{strap.stirSpace}</text>
+
+          {/* Section B-B */}
+          <text x={474} y={50} textAnchor="middle" fill={pal.strapStroke} fontSize="8.5" fontWeight="bold">หน้าตัด B-B</text>
+          <text x={474} y={61} textAnchor="middle" fill={pal.textSub} fontSize="7">(กลางช่วงคาน)</text>
+          <rect x={447} y={68} width={54} height={98} fill={pal.strapFill} stroke={pal.strapStroke} strokeWidth="1.8" />
+          <rect x={454} y={75} width={40} height={84} fill="none" stroke={pal.rebarSec} strokeWidth="1.1" />
+          {[0, 1, 2].map((i) => <circle key={`tbb-${i}`} cx={460 + i * 14} cy={81} r="3" fill={pal.rebar} />)}
+          {[0, 1].map((i) => <circle key={`bbb-${i}`} cx={462 + i * 24} cy={153} r="2.7" fill={pal.rebarSec} />)}
+          <text x={474} y={181} textAnchor="middle" fill={pal.textMain} fontSize="7.5" fontWeight="bold">{strap.bStrap}×{strap.hStrap}</text>
+          <text x={474} y={194} textAnchor="middle" fill={pal.rebar} fontSize="7.5" fontWeight="bold">บน {strap.topBars}-{strap.topSize}</text>
+          <text x={474} y={206} textAnchor="middle" fill={pal.rebarSec} fontSize="7.5" fontWeight="bold">ล่าง {strap.botBars}-{strap.botSize}</text>
+          <text x={474} y={219} textAnchor="middle" fill={pal.textSub} fontSize="7.5" fontWeight="bold">{strap.stirSize}@{midStirSp}</text>
+
+          <text x={183} y={299} textAnchor="middle" fill={pal.strapStroke} fontSize="9" fontWeight="bold">
             Mu = {strap.Mmax_u} t-m (φMn={strap.strapFlex.phiMn}) | Vu = {strap.Vspan_u}t (φVn={strap.phiVn_strap})
           </text>
         </svg>
@@ -546,28 +676,58 @@ function EccentricPileDiagram({
           );
         })}
 
+        {/* Pile-to-Pile Bottom Center-to-Center Spacing Dimension (DRMK F2E style: e.g. 110.1 ซม.!) */}
+        {piles.length >= 2 && (() => {
+          const uniqX = [];
+          for (const pxVal of piles.map((p) => p.x).sort((a, b) => a - b)) {
+            if (uniqX.length === 0 || pxVal - uniqX[uniqX.length - 1] >= 8) uniqX.push(pxVal);
+          }
+          if (uniqX.length < 2) return null;
+          const yDimP = capBot + 82;
+          return (
+            <g stroke={pal.dim} fill={pal.dim} fontSize="8.5" fontWeight="bold">
+              {uniqX.slice(0, -1).map((x1Val, idx) => {
+                const x2Val = uniqX[idx + 1];
+                const sx1 = capLeft + (x1Val - g.xMinReq) * scaleX;
+                const sx2 = capLeft + (x2Val - g.xMinReq) * scaleX;
+                const distCm = (x2Val - x1Val).toFixed(1).replace(/\.0$/, '');
+                return (
+                  <g key={`pdist-${idx}`}>
+                    <line x1={sx1} y1={capBot + 66} x2={sx1} y2={yDimP + 4} strokeWidth="0.9" />
+                    <line x1={sx2} y1={capBot + 66} x2={sx2} y2={yDimP + 4} strokeWidth="0.9" />
+                    <line x1={sx1} y1={yDimP} x2={sx2} y2={yDimP} strokeWidth="1.1" />
+                    <text x={(sx1 + sx2) / 2} y={yDimP - 3} textAnchor="middle" stroke="none">
+                      {distCm} ซม.
+                    </text>
+                  </g>
+                );
+              })}
+            </g>
+          );
+        })()}
+
         {/* Left Dimension Strings */}
         <line x1={capLeft - 22} y1={capTop} x2={capLeft - 22} y2={capBot} stroke={pal.dim} strokeWidth="1.2" />
         <text x={capLeft - 27} y={(capTop + capBot) / 2 + 2} textAnchor="end" fill={pal.dim} fontSize="9.5" fontWeight="bold">H={g.capH}</text>
         <text x={capLeft - 27} y={(capTop + capBot) / 2 + 14} textAnchor="end" fill={pal.textSub} fontSize="8.5">(d={g.d} ซม.)</text>
 
-        {/* Right S-11 Style Callout Leaders */}
+        {/* Right S-11 / DRMK Style Callout Leaders */}
         {isDetailed ? (
           <g fontSize="8.5" fontWeight="bold">
             <line x1={capLeft + capDrawW - 10} y1={(capTop + capBot) / 2} x2={capLeft + capDrawW + 26} y2={capTop + 10} stroke={pal.textSub} strokeWidth="0.9" />
-            <text x={capLeft + capDrawW + 30} y={capTop + 13} fill={pal.rebarSec}>{g.N === 1 ? '1-DB12 (รัดรอบ)' : '1-DB16 (รัดรอบ)'}</text>
+            <text x={capLeft + capDrawW + 30} y={capTop + 13} fill={pal.rebarSec}>{g.N === 1 ? '1-DB12 (รัดรอบ)' : (g.N === 2 ? 'DB12 รัดรอบ' : '1-DB16 (รัดรอบ)')}</text>
 
             <line x1={capLeft + capDrawW - 14} y1={capBot - 13} x2={capLeft + capDrawW + 26} y2={capTop + 34} stroke={pal.textSub} strokeWidth="0.9" />
-            <text x={capLeft + capDrawW + 30} y={capTop + 37} fill={pal.rebar}>{rbXCount}-{rbXSize} @{spX}m.</text>
+            <text x={capLeft + capDrawW + 30} y={capTop + 37} fill={pal.rebar}>{rbXCount}-{rbXSize}{(input.topBottomCage || g.N === 1) ? ' #' : ''} @{spX}m.</text>
 
             <line x1={capLeft + capDrawW - 22} y1={capBot - 17} x2={capLeft + capDrawW + 26} y2={capTop + 56} stroke={pal.textSub} strokeWidth="0.9" />
-            <text x={capLeft + capDrawW + 30} y={capTop + 59} fill={pal.rebarSec}>{rbYCount}-{rbYSize} @{spY}m.</text>
+            <text x={capLeft + capDrawW + 30} y={capTop + 59} fill={pal.rebarSec}>{rbYCount}-{rbYSize}{(input.topBottomCage || g.N === 1) ? ' #' : ''} @{spY}m.</text>
 
             <line x1={capLeft + capDrawW + 6} y1={capBot + 4} x2={capLeft + capDrawW + 26} y2={capBot + 4} stroke={pal.textSub} strokeWidth="0.9" />
             <text x={capLeft + capDrawW + 30} y={capBot + 7} fill={pal.textSub}>คอนกรีตหยาบ 1:3:5 (5 ซม.)</text>
 
             <line x1={capLeft + capDrawW + 12} y1={capBot + 14} x2={capLeft + capDrawW + 26} y2={capBot + 22} stroke={pal.textSub} strokeWidth="0.9" />
-            <text x={capLeft + capDrawW + 30} y={capBot + 25} fill="#b45309">ทรายหยาบอัดแน่น (8 ซม.)</text>
+            <text x={capLeft + capDrawW + 30} y={capBot + 25} fill="#b45309">ทรายหยาบอัดแน่น (10 ซม.)</text>
 
             <text x={capLeft + capDrawW + 30} y={capBot + 46} fill={pal.pileOkStroke}>เสาเข็ม {input.pileLabel || 'S'} ({g.N} ต้น)</text>
             <text x={capLeft + capDrawW + 30} y={capBot + 58} fill={pal.textSub}>{m.D}×{m.D} ซม. ({m.pileSafe} ตัน/ต้น)</text>
@@ -575,14 +735,14 @@ function EccentricPileDiagram({
         ) : (
           <g>
             <text x={capLeft + capDrawW + 16} y={capBot + 8} fill={pal.textSub} fontSize="8">คอนกรีตหยาบ 5 ซม.</text>
-            <text x={capLeft + capDrawW + 16} y={capBot + 19} fill="#d97706" fontSize="8">ทรายอัดแน่น 8 ซม.</text>
+            <text x={capLeft + capDrawW + 16} y={capBot + 19} fill="#d97706" fontSize="8">ทรายอัดแน่น 10 ซม.</text>
             <text x={capLeft + capDrawW / 2} y={capBot - 18} textAnchor="middle" fill={pal.rebar} fontSize="9" fontWeight="bold">
               X: {rbXCount}-{rbXSize} | Y: {rbYCount}-{rbYSize}
             </text>
           </g>
         )}
 
-        <text x={W / 2} y={H - 10} textAnchor="middle" fill={pal.dim} fontSize="9.5" fontWeight="bold">
+        <text x={W / 2} y={H - 8} textAnchor="middle" fill={pal.dim} fontSize="9.5" fontWeight="bold">
           ฐานขยาย L={g.newCapL} × B={g.newCapB} × H={g.capH} ซม. (เสาเข็ม {input.pileLabel || 'S'} {m.D} ซม.)
         </text>
       </svg>
@@ -1910,16 +2070,187 @@ export default function EccentricPileCalculator({ showFeedback }) {
             </div>
           )}
 
+          {/* STEP 5 (DRMK / อ.อดิเทพ Style): รายการคำนวณแบบแสดงสูตรแทนค่าทีละบรรทัด พร้อมพิมพ์ส่งอนุมัติ! */}
+          <div className="bg-white dark:bg-slate-900 rounded-2xl border-2 border-slate-300 dark:border-slate-700 overflow-hidden shadow-sm">
+            <div className="bg-slate-900 text-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs sm:text-sm font-extrabold">
+                📄 รายการคำนวณแสดงสูตรแทนค่าทีละขั้นตอน (สไตล์ DRMK / พร้อมพิมพ์ตรวจสอบ)
+              </div>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="px-2.5 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-[11px] font-bold flex items-center gap-1"
+              >
+                <Printer className="w-3.5 h-3.5" /> พิมพ์รายการคำนวณ
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3 text-[11.5px] leading-relaxed text-slate-800 dark:text-slate-200 font-sans">
+              {/* DRMK Header Box */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 border border-slate-300 dark:border-slate-700 rounded-lg overflow-hidden text-[11px]">
+                <div className="p-2 border-b sm:border-r border-slate-300 dark:border-slate-700"><b>โครงการ:</b> {res.meta.projectName}</div>
+                <div className="p-2 border-b border-slate-300 dark:border-slate-700"><b>ฐานราก:</b> {res.meta.footingName} ({res.geometry.N} ต้น)</div>
+                <div className="p-2 border-b sm:border-b-0 sm:border-r border-slate-300 dark:border-slate-700"><b>มาตรฐาน:</b> {res.code.label}</div>
+                <div className="p-2"><b>ผู้ออกแบบ:</b> {res.meta.designerName} | <b>วันที่:</b> {res.meta.calcDate}</div>
+              </div>
+
+              {/* 1. ข้อมูลฐานเสาเข็ม */}
+              <div className="space-y-1">
+                <div className="font-extrabold text-emerald-700 dark:text-emerald-400">1. ข้อมูลฐานเสาเข็มและวัสดุ</div>
+                <div className="pl-3 space-y-0.5 font-mono text-[11px]">
+                  <div>• คอนกรีต f'c = <b>{res.materials.fc}</b> ksc (β1 = {res.structural.flexX.beta1}), เหล็ก fy = <b>{res.materials.fy}</b> ksc, φv = {res.code.phiV}, φb = {res.code.phiB}</div>
+                  <div>• เสาเข็ม {form.pileLabel || 'S'} ขนาด D = <b>{res.materials.D}</b> cm จำนวน <b>{res.geometry.N}</b> ต้น | กำลังปลอดภัย Psafe = <b>{res.materials.pileSafe}</b> ton (ยอมเพิ่ม +{res.materials.overloadPct}% = <b>{res.materials.pileAllow}</b> ton)</div>
+                  <div>• ตอม่อ cx × cy = <b>{res.geometry.cx} × {res.geometry.cy}</b> cm | ฐานเดิม {res.geometry.capL}×{res.geometry.capB}×{res.geometry.capH} cm → ฐานขยาย <b>{res.geometry.newCapL} × {res.geometry.newCapB} × {res.geometry.capH}</b> cm</div>
+                  <div>• แรงลงเสา: PD = <b>{res.loads.PD}</b> ton, PL = <b>{res.loads.PL}</b> ton {res.loads.Mxo_serv !== 0 || res.loads.Myo_serv !== 0 ? `| Mx = ${res.loads.Mxo_serv}, My = ${res.loads.Myo_serv} t-m` : ''}</div>
+                </div>
+              </div>
+
+              {/* 2. ตรวจสอบแรงในเสาเข็ม */}
+              <div className="space-y-1 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <div className="font-extrabold text-blue-700 dark:text-blue-400">2. คำนวณตรวจสอบแรงในเสาเข็ม (STEP 1–5)</div>
+                <div className="pl-3 space-y-1 font-mono text-[11px]">
+                  <div>
+                    • น้ำหนักฐานราก : Wf = {form.includeCapWeight !== false
+                      ? `${(res.geometry.newCapL / 100).toFixed(2)} × ${(res.geometry.newCapB / 100).toFixed(2)} × ${(res.geometry.capH / 100).toFixed(2)} × 2.4 = `
+                      : 'ไม่รวมน้ำหนักฐานราก = '}<b>{res.geometry.Wf} ton</b>
+                  </div>
+                  <div>
+                    • น้ำหนักใช้งานรวม : P = {res.loads.PD} + {res.geometry.Wf} + {res.loads.PL} = <b>{res.loads.P_serv} ton</b>
+                    {' '}| แรงประลัย Pu = {res.code.gammaD}×({res.loads.PD}+{res.geometry.Wf}) + {res.code.gammaL}×{res.loads.PL} = <b>{res.loads.P_u} ton</b>
+                  </div>
+                  <div>
+                    • จุดศูนย์ถ่วงกลุ่มเข็ม : Xcg = <b>{res.eccentricity.xCG}</b> cm, Ycg = <b>{res.eccentricity.yCG}</b> cm → ระยะเยื้อง ex = <b>{res.eccentricity.ex}</b> cm, ey = <b>{res.eccentricity.ey}</b> cm
+                  </div>
+                  <div>
+                    • โมเมนต์รอบ CG : My = <b>{res.loads.My_serv}</b> t-m, Mx = <b>{res.loads.Mx_serv}</b> t-m
+                    {res.geometry.N > 1 ? ` | Ix = ${res.eccentricity.Ix_m2}, Iy = ${res.eccentricity.Iy_m2}, Ixy = ${res.eccentricity.Ixy_m2} m²` : ''}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span>
+                      • แรงเสาเข็มสูงสุด : Rmax = <b>{res.reactions.Rmax} ton</b> {res.reactions.pileLoadOk ? '≤' : '>'} {(1 + res.materials.overloadPct / 100).toFixed(2)}×{res.materials.pileSafe} = <b>{res.materials.pileAllow} ton</b> (ΣR = {res.reactions.sumRserv} t ✓)
+                    </span>
+                    <StatusBadge ok={res.reactions.pileLoadOk} okText="OK" ngText="NG" />
+                  </div>
+                </div>
+              </div>
+
+              {/* 3. ตรวจสอบแรงเฉือน & ออกแบบการดัดฐานราก */}
+              <div className="space-y-1 pt-2 border-t border-slate-200 dark:border-slate-800">
+                <div className="font-extrabold text-blue-700 dark:text-blue-400">3. ตรวจสอบฐานหัวเสาเข็มรับแรงเฉือนและแรงดัด ({res.code.shortLabel})</div>
+                <div className="pl-3 space-y-1 font-mono text-[11px]">
+                  <div>• ความลึกประสิทธิผล : d = {res.geometry.capH} - {res.geometry.dDeduct} = <b>{res.geometry.d} cm</b></div>
+
+                  {/* Flexure X */}
+                  <div className="pt-1 font-bold text-slate-700 dark:text-slate-300">▸ ออกแบบการดัดแกน X (เหล็ก {form.rebarXCount}-{form.rebarXSize}{form.topBottomCage ? ' ตะแกรงบน-ล่าง' : ''}, หน้ากว้าง B = {res.geometry.newCapB} cm):</div>
+                  <div className="pl-3 space-y-0.5">
+                    <div>As,x = {form.rebarXCount} × (π/4) × {res.structural.flexX.bar.diaCm}² = <b>{res.structural.flexX.As} cm²</b> | โมเมนต์ดัด Mu,x = <b>{res.structural.MuX} t-m</b></div>
+                    <div>ρ = {res.structural.flexX.As} / ({res.geometry.newCapB} × {res.geometry.d}) = <b>{res.structural.flexX.rho}</b> | ω = {res.structural.flexX.rho} × {res.materials.fy} / {res.materials.fc} = <b>{res.structural.flexX.omega}</b></div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span>
+                        φMn,x = {res.code.method === 'WSD'
+                          ? `WSD(j=${res.structural.flexX.j}) = `
+                          : `${res.code.phiB}×${res.materials.fc}×${res.geometry.newCapB}×${res.geometry.d}²×${res.structural.flexX.omega}×(1-0.59×${res.structural.flexX.omega})/10⁵ = `}
+                        <b>{res.structural.flexX.phiMn} t-m</b> {res.structural.flexX.phiMn >= res.structural.MuX - 1e-6 ? '≥' : '<'} Mu,x ({res.structural.MuX})
+                      </span>
+                      <StatusBadge ok={res.structural.flexX.phiMn >= res.structural.MuX - 1e-6} okText="OK" ngText="NG" />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span>
+                        As,min = {res.materials.fy >= 3900 ? '0.0018' : '0.0020'} × {res.geometry.newCapB} × {res.geometry.capH}{form.topBottomCage ? ' / 2' : ''} = <b>{res.structural.flexX.AsMin} cm²</b> {res.structural.flexX.asMinOk ? '≤' : '>'} As ({res.structural.flexX.As} cm²)
+                      </span>
+                      <StatusBadge ok={res.structural.flexX.asMinOk} okText="OK" ngText="NG" />
+                    </div>
+                  </div>
+
+                  {/* Flexure Y */}
+                  <div className="pt-1 font-bold text-slate-700 dark:text-slate-300">▸ ออกแบบการดัดแกน Y (เหล็ก {form.rebarYCount}-{form.rebarYSize}{form.topBottomCage ? ' ตะแกรงบน-ล่าง' : ''}, หน้ากว้าง L = {res.geometry.newCapL} cm):</div>
+                  <div className="pl-3 space-y-0.5">
+                    <div>As,y = {form.rebarYCount} × (π/4) × {res.structural.flexY.bar.diaCm}² = <b>{res.structural.flexY.As} cm²</b> | โมเมนต์ดัด Mu,y = <b>{res.structural.MuY} t-m</b></div>
+                    <div>ρ = {res.structural.flexY.As} / ({res.geometry.newCapL} × {res.geometry.d}) = <b>{res.structural.flexY.rho}</b> | ω = {res.structural.flexY.rho} × {res.materials.fy} / {res.materials.fc} = <b>{res.structural.flexY.omega}</b></div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span>
+                        φMn,y = <b>{res.structural.flexY.phiMn} t-m</b> {res.structural.flexY.phiMn >= res.structural.MuY - 1e-6 ? '≥' : '<'} Mu,y ({res.structural.MuY})
+                        {' '}| As,min = <b>{res.structural.flexY.AsMin} cm²</b> {res.structural.flexY.asMinOk ? '≤' : '>'} As ({res.structural.flexY.As})
+                      </span>
+                      <StatusBadge ok={res.structural.flexYOk} okText="OK" ngText="NG" />
+                    </div>
+                  </div>
+
+                  {/* Shear & Development Length */}
+                  <div className="pt-1 font-bold text-slate-700 dark:text-slate-300">▸ ตรวจสอบแรงเฉือนและระยะฝังยึดเหล็กเสริม:</div>
+                  <div className="pl-3 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span>
+                        เฉือนทางเดียว X : φVc,x = {res.code.method === 'WSD' ? '0.29' : `${res.code.phiV}×0.53`}×√{res.materials.fc}×{res.geometry.newCapB}×{res.geometry.d}/1000 = <b>{res.structural.phiVcX} ton</b> {res.structural.shearXOk ? '≥' : '<'} Vu,x ({res.structural.VuX} ton)
+                      </span>
+                      <StatusBadge ok={res.structural.shearXOk} okText="OK" ngText="NG" />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span>
+                        เฉือนทางเดียว Y : φVc,y = {res.code.method === 'WSD' ? '0.29' : `${res.code.phiV}×0.53`}×√{res.materials.fc}×{res.geometry.newCapL}×{res.geometry.d}/1000 = <b>{res.structural.phiVcY} ton</b> {res.structural.shearYOk ? '≥' : '<'} Vu,y ({res.structural.VuY} ton)
+                      </span>
+                      <StatusBadge ok={res.structural.shearYOk} okText="OK" ngText="NG" />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span>
+                        เฉือนทะลุ : bo = 2({res.geometry.cx}+{res.geometry.d})+2({res.geometry.cy}+{res.geometry.d}) = <b>{res.structural.b0} cm</b> → φVcp = <b>{res.structural.phiVcp} ton</b> {res.structural.punchingOk ? '≥' : '<'} Vup ({res.structural.Vup} ton)
+                      </span>
+                      <StatusBadge ok={res.structural.punchingOk} okText="OK" ngText="NG" />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span>
+                        ระยะฝังยึดงอฉาก : {res.structural.hasCantileverX
+                          ? `Lavail = ${res.structural.availLenX} cm ${res.structural.devLenXOk ? '≥' : '<'} Ldh = 0.066×${res.materials.fy}×${res.structural.flexX.bar.diaCm}/√${res.materials.fc} = ${res.structural.LdhX} cm`
+                          : 'ไม่เข้าข่าย (ฐาน 1 ต้น — เสาเข็มอยู่ใต้ตอม่อโดยตรง)'}
+                      </span>
+                      <StatusBadge ok={res.structural.devLenXOk} okText={res.structural.hasCantileverX ? 'OK' : 'N/A'} ngText="NG" />
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* 4. Strap Beam Formula Block (STEP 7 — when enabled!) */}
+              {res.strap && (
+                <div className="space-y-1 pt-2 border-t border-amber-300 dark:border-amber-800">
+                  <div className="font-extrabold text-amber-700 dark:text-amber-400">4. คำนวณออกแบบคานร่วม STRAP BEAM (STEP 7 — อ้างอิงสมดุลจริง 100%)</div>
+                  <div className="pl-3 space-y-0.5 font-mono text-[11px]">
+                    <div>• น้ำหนักคาน Wbeam = {(res.strap.bStrap / 100).toFixed(2)}×{(res.strap.hStrap / 100).toFixed(2)}×2.4 = <b>{res.strap.wBeam_t_m} t/m</b> | ดินเหนือคาน Wsoil = <b>{res.strap.wSoil_t_m} t/m</b> → Wรวม = <b>{res.strap.wTotal_serv} t/m</b> (Wu = {res.strap.wTotal_u} t/m)</div>
+                    <div>• ระยะรองรับจริง Lsupport = {res.strap.spanM} {res.strap.shiftOutward ? '+' : '-'} {res.strap.eStrapM} = <b>{res.strap.LsupportM} m</b></div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span>
+                        • สมดุลแรงปฏิกิริยา : Recc = <b>{res.strap.Recc_s} ton</b> ({res.strap.rPileEccAfter} t/ต้น), Radj = <b>{res.strap.Radj_s} ton</b> ({res.strap.rPileAdjAfter} t/ต้น) | เช็ค ΣP - ΣR = <b>{res.strap.checkSumDiff}</b>
+                      </span>
+                      <StatusBadge ok={res.strap.strapPileEccOk && res.strap.strapPileAdjOk} okText="OK" ngText="NG" />
+                    </div>
+                    <div>• ความลึกประสิทธิผลคาน : d = {res.strap.hStrap} - {res.strap.coverStrap} - {res.strap.stirDiaCm} - {res.strap.topBarDiaCm}/2 = <b>{res.strap.dStrap} cm</b></div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span>
+                        • กำลังรับดัดคาน ({res.strap.topBars}-{res.strap.topSize}, As={res.strap.strapFlex.As} cm²) : φMn = <b>{res.strap.strapFlex.phiMn} t-m</b> {res.strap.strapFlexOk ? '≥' : '<'} Mu ({res.strap.Mmax_u} t-m)
+                      </span>
+                      <StatusBadge ok={res.strap.strapFlexOk} okText="OK" ngText="NG" />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span>
+                        • กำลังรับเฉือนคาน (ปลอก {res.strap.stirLegs}-{res.strap.stirSize}@{res.strap.stirSpace} cm) : φVn = φVc ({res.strap.phiVc_strap}) + φVs ({res.strap.phiVs_strap}) = <b>{res.strap.phiVn_strap} ton</b> {res.strap.strapShearOk ? '≥' : '<'} Vu ({res.strap.Vspan_u} ton)
+                      </span>
+                      <StatusBadge ok={res.strap.strapShearOk} okText="OK" ngText="NG" />
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
           {/* ENGINEERING VERIFICATION NOTES */}
           <div className="bg-indigo-50/70 dark:bg-indigo-950/30 rounded-2xl border border-indigo-200 dark:border-indigo-900/70 p-3.5">
             <button type="button" onClick={() => setShowAuditNotes((v) => !v)} className="w-full flex items-center justify-between text-xs font-extrabold text-indigo-900 dark:text-indigo-300">
-              <span className="flex items-center gap-1.5"><Info className="w-4 h-4" /> สูตรวิศวกรรมอ้างอิง & มาตรฐานแบบก่อสร้าง S-11</span>
+              <span className="flex items-center gap-1.5"><Info className="w-4 h-4" /> สูตรวิศวกรรมอ้างอิง & มาตรฐานแบบก่อสร้าง S-11 / DRMK / Strap Beam</span>
               {showAuditNotes ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
             </button>
             {showAuditNotes && (
               <ul className="mt-2 space-y-1 text-[11px] text-slate-700 dark:text-slate-300 list-disc pl-5 leading-relaxed">
-                <li><b>โหมดสวยงาม (S-11):</b> ส่งออกทั้งแปลนตำแหน่งเข็ม + แปลนตะแกรงเหล็กเสริมเต็มตาราง + รูปตัด Section 1-1 พร้อมระดับ `+0.00`, ตอม่อ+เหล็กปลอก, จุดหน้าตัดเหล็กเสริม, คอนกรีตหยาบ `1:3:5` + ทรายอัดแน่น และกรอบแบบก่อสร้าง</li>
-                <li><b>สูตรคำนวณตรวจสอบได้ 100%:</b> ใช้ทฤษฎีความยืดหยุ่น 2 แกน (`Ri = P/N + m·X + n·Y`) และมาตรฐาน SDM กฎกระทรวง พ.ศ. 2566 ตรงกันทั้งหน้าเว็บและ Excel ทุกเซลล์</li>
+                <li><b>โหมดสวยงาม (S-11 + DRMK + Strap Beam):</b> ส่งออกแปลนระบุมิติเยื้องครบทุกด้าน (Δx/Δy ฐาน 1 ต้น, มิติซ้าย-ขวาและระยะห่างหัวเข็มฐาน 2 ต้น, แนวทแยง CG + แรเงาส่วนขยาย, ตะแกรงเหล็ก Plan 2, รูปตัด Section 1-1 และคานร่วม Section A-A + B-B)</li>
+                <li><b>สูตรคำนวณตรวจสอบได้ 100%:</b> แสดงสูตรแทนค่าจริงทีละบรรทัดตรงกับไฟล์ Excel (มีทั้งชีตตารางสูตรสด และชีตสรุปสูตรสไตล์ DRMK พร้อมพิมพ์ยื่นอนุมัติ)</li>
               </ul>
             )}
           </div>

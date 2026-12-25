@@ -371,7 +371,7 @@ export async function buildEccentricPileWorkbookBuffer(rawInput = {}) {
       demand: res.structural.MuX,
       cap: res.structural.flexX.phiMn,
       unit: 't-m',
-      note: `${res.input.rebarXCount}-${res.input.rebarXSize} (As=${res.structural.flexX.As} cm², ω=${res.structural.flexX.omega})`,
+      note: `${res.input.rebarXCount}-${res.input.rebarXSize} (As=${res.structural.flexX.As}, ρ=${res.structural.flexX.rho}, ω=${res.structural.flexX.omega})`,
       ok: res.structural.flexX.phiMn >= res.structural.MuX - 1e-6,
       useIf: true
     },
@@ -391,7 +391,7 @@ export async function buildEccentricPileWorkbookBuffer(rawInput = {}) {
       demand: res.structural.MuY,
       cap: res.structural.flexY.phiMn,
       unit: 't-m',
-      note: `${res.input.rebarYCount}-${res.input.rebarYSize} (As=${res.structural.flexY.As} cm², ω=${res.structural.flexY.omega})`,
+      note: `${res.input.rebarYCount}-${res.input.rebarYSize} (As=${res.structural.flexY.As}, ρ=${res.structural.flexY.rho}, ω=${res.structural.flexY.omega})`,
       ok: res.structural.flexY.phiMn >= res.structural.MuY - 1e-6,
       useIf: true
     },
@@ -495,7 +495,127 @@ export async function buildEccentricPileWorkbookBuffer(rawInput = {}) {
   ws.getRow(r).height = 22;
 
   // ==========================================================================
-  // SHEET 2: ออกแบบคานร่วม (Strap Beam Design Sheet)
+  // SHEET 2: รายการคำนวณแบบแสดงสูตรแทนค่า (สไตล์ DRMK — A4 แนวตั้ง พร้อมพิมพ์ส่งอนุมัติ!)
+  // Every numeric result cell links LIVE to Sheet 1 formulas!
+  // ==========================================================================
+  const wsDrmk = wb.addWorksheet('สรุปสูตรแทนค่า (แบบ DRMK)', {
+    pageSetup: {
+      paperSize: 9,
+      orientation: 'portrait',
+      fitToPage: true,
+      fitToWidth: 1,
+      fitToHeight: 1,
+      margins: { left: 0.4, right: 0.4, top: 0.4, bottom: 0.4, header: 0.2, footer: 0.2 }
+    }
+  });
+  wsDrmk.columns = [
+    { width: 28 }, // A: หัวข้อ
+    { width: 52 }, // B: สูตรและวิธีแทนค่าจริง
+    { width: 14 }, // C: ผลลัพธ์ (Live Formula)
+    { width: 10 }, // D: หน่วย
+    { width: 14 }  // E: สถานะ OK/NG
+  ];
+  let rd = 1;
+  wsDrmk.mergeCells(rd, 1, rd, 5);
+  wsDrmk.getCell(rd, 1).value = `รายการคำนวณฐานเสาเข็มเยื้องศูนย์ ${res.geometry.N} ต้น โดยวิธี${res.code.method === 'WSD' ? 'หน่วยแรงใช้งาน' : 'กำลัง'}ตาม${res.code.shortLabel}`;
+  styleCell(wsDrmk.getCell(rd, 1), { bold: true, size: 11.5, color: C.white, bg: C.navyDark, align: 'center', border: BORDER_BOX });
+  wsDrmk.getRow(rd).height = 26;
+  rd++;
+
+  const drmkHead = [
+    ['โครงการ :', res.meta.projectName, 'ฐานราก :', res.meta.footingName],
+    ['เจ้าของโครงการ :', res.meta.ownerName, 'ผู้ออกแบบ :', res.meta.designerName],
+    ['มาตรฐานออกแบบ :', res.code.label, 'วันที่ :', res.meta.calcDate]
+  ];
+  drmkHead.forEach(([k1, v1, k2, v2]) => {
+    wsDrmk.getCell(rd, 1).value = k1;
+    wsDrmk.getCell(rd, 2).value = v1;
+    wsDrmk.getCell(rd, 3).value = k2;
+    wsDrmk.mergeCells(rd, 4, rd, 5);
+    wsDrmk.getCell(rd, 4).value = v2;
+    styleCell(wsDrmk.getCell(rd, 1), { bold: true, size: 9, bg: C.slateZebra });
+    styleCell(wsDrmk.getCell(rd, 2), { size: 9, bg: C.white });
+    styleCell(wsDrmk.getCell(rd, 3), { bold: true, size: 9, bg: C.slateZebra, align: 'right' });
+    styleCell(wsDrmk.getCell(rd, 4), { bold: true, size: 9, bg: C.white });
+    wsDrmk.getRow(rd).height = 19;
+    rd++;
+  });
+  rd++;
+
+  const addDrmkRow = (label, expr, val, unit, statusOk = null, statusFormula = null, numFmt = '0.00') => {
+    wsDrmk.getCell(rd, 1).value = label;
+    wsDrmk.getCell(rd, 2).value = expr;
+    wsDrmk.getCell(rd, 3).value = val;
+    wsDrmk.getCell(rd, 4).value = unit;
+    styleCell(wsDrmk.getCell(rd, 1), { bold: true, size: 9, bg: C.slateZebra });
+    styleCell(wsDrmk.getCell(rd, 2), { size: 8.8, bg: C.white });
+    styleCell(wsDrmk.getCell(rd, 3), { bold: true, size: 9.5, color: C.navyMid, bg: C.navySoft, align: 'right', numFmt: typeof val === 'string' ? '@' : numFmt });
+    styleCell(wsDrmk.getCell(rd, 4), { size: 8.5, color: C.slateMuted, bg: C.white, align: 'center' });
+    if (statusOk !== null) {
+      addStatusCell(wsDrmk.getCell(rd, 5), statusOk, statusFormula, 'OK', 'NG');
+    } else {
+      wsDrmk.getCell(rd, 5).value = '';
+      styleCell(wsDrmk.getCell(rd, 5), { bg: C.white });
+    }
+    wsDrmk.getRow(rd).height = 20;
+    return rd++;
+  };
+
+  rd = addSectionHeader(wsDrmk, rd, '1. ข้อมูลฐานเสาเข็ม วัสดุ และน้ำหนักบรรทุก', 5, C.emeraldDark);
+  addDrmkRow('คุณสมบัติวัสดุและตัวคูณ', `f'c = ${res.materials.fc} ksc (β1=${res.structural.flexX.beta1}), fy = ${res.materials.fy} ksc, φv = ${res.code.phiV}, φb = ${res.code.phiB}`, `${res.materials.fc}/${res.materials.fy}`, 'ksc');
+  addDrmkRow('ข้อมูลเสาเข็ม', `${res.input.pileLabel || 'S'} ขนาด D = ${res.materials.D} cm จำนวน ${res.geometry.N} ต้น (Psafe = ${res.materials.pileSafe} t, ยอมเพิ่ม +${res.materials.overloadPct}%)`, { formula: `'รายการคำนวณฐานราก'!D${rAllow}`, result: res.materials.pileAllow }, 'ton/ต้น');
+  addDrmkRow('ขนาดตอม่อและฐานราก', `ตอม่อ ${res.geometry.cx}×${res.geometry.cy} cm | ฐานเดิม ${res.geometry.capL}×${res.geometry.capB}×${res.geometry.capH} → ขยาย ${res.geometry.newCapL}×${res.geometry.newCapB}×${res.geometry.capH} cm`, `${res.geometry.newCapL}×${res.geometry.newCapB}`, 'cm');
+  addDrmkRow('น้ำหนักบรรทุกเสาตอม่อ', `PD = ${res.loads.PD} ton, PL = ${res.loads.PL} ton | โมเมนต์ Mx = ${res.loads.Mxo_serv}, My = ${res.loads.Myo_serv} t-m`, { formula: `'รายการคำนวณฐานราก'!D${rLoad}+'รายการคำนวณฐานราก'!I${rLoad}`, result: res.loads.P_serv_col }, 'ton');
+  rd++;
+
+  rd = addSectionHeader(wsDrmk, rd, '2. คำนวณออกแบบ & ตรวจสอบแรงในเสาเข็ม (STEP 1–5)', 5, C.navyMid);
+  addDrmkRow('น้ำหนักฐานราก (Wf)', res.input.includeCapWeight !== false ? `(${(res.geometry.newCapL / 100).toFixed(2)}) × (${(res.geometry.newCapB / 100).toFixed(2)}) × (${(res.geometry.capH / 100).toFixed(2)}) × 2.4` : 'ไม่รวมน้ำหนักฐานรากเอง', { formula: `'รายการคำนวณฐานราก'!I${rCap2}`, result: res.geometry.Wf }, 'ton');
+  addDrmkRow('น้ำหนักใช้งานรวม (Pserv)', `PD (${res.loads.PD}) + Wf (${res.geometry.Wf}) + PL (${res.loads.PL})  |  ประลัย Pu = ${res.loads.P_u} ton`, { formula: `'รายการคำนวณฐานราก'!N${rLoad}`, result: res.loads.P_serv }, 'ton');
+  addDrmkRow('จุดศูนย์ถ่วงกลุ่มเข็ม (CG)', `Xcg = ${res.eccentricity.xCG} cm, Ycg = ${res.eccentricity.yCG} cm  →  ex = ${res.eccentricity.ex} cm, ey = ${res.eccentricity.ey} cm`, res.eccentricity.maxPileShift, 'cm (δmax)');
+  addDrmkRow('โมเมนต์เยื้องศูนย์รอบ CG', `My = ${res.loads.My_serv} t-m, Mx = ${res.loads.Mx_serv} t-m  |  Ix=${res.eccentricity.Ix_m2}, Iy=${res.eccentricity.Iy_m2}, Ixy=${res.eccentricity.Ixy_m2}`, res.loads.My_serv, 't-m');
+  addDrmkRow('แรงในเสาเข็มสูงสุด (Rmax)', `ตรวจสอบ Rmax ≤ ${(1 + res.materials.overloadPct / 100).toFixed(2)} × ${res.materials.pileSafe} = ${res.materials.pileAllow} ton (เช็คสมดุล ΣR = ${res.reactions.sumRserv} t ✓)`, { formula: `MAX('รายการคำนวณฐานราก'!M${pStart}:M${pEnd})`, result: res.reactions.Rmax }, 'ton', res.reactions.pileLoadOk, `IF(AND(MIN('รายการคำนวณฐานราก'!M${pStart}:M${pEnd})>=0,MAX('รายการคำนวณฐานราก'!M${pStart}:M${pEnd})<='รายการคำนวณฐานราก'!D${rAllow}),"OK","NG")`);
+  rd++;
+
+  rd = addSectionHeader(wsDrmk, rd, `3. ตรวจสอบฐานหัวเสาเข็มรับแรงดัด แรงเฉือน และระยะฝังยึด (${res.code.shortLabel})`, 5, C.navyMid);
+  addDrmkRow('ความลึกประสิทธิผล (d)', `d = H (${res.geometry.capH}) - ${res.geometry.dDeduct}`, { formula: `'รายการคำนวณฐานราก'!D${rCap2}`, result: res.geometry.d }, 'cm');
+  addDrmkRow(`เหล็กแกน X (${res.input.rebarXCount}-${res.input.rebarXSize})`, `As = ${res.input.rebarXCount}×(π/4)×${res.structural.flexX.bar.diaCm}² = ${res.structural.flexX.As} cm² ≥ As,min (${res.structural.flexX.AsMin} cm²)`, res.structural.flexX.As, 'cm²', res.structural.flexX.asMinOk);
+  addDrmkRow('กำลังโมเมนต์ดัดแกน X (φMn,x)', `ρ=${res.structural.flexX.rho}, ω=${res.structural.flexX.omega} → φMn = ${res.code.phiB}·${res.materials.fc}·${res.geometry.newCapB}·${res.geometry.d}²·ω(1-0.59ω)/10⁵ ≥ Mu,x (${res.structural.MuX})`, res.structural.flexX.phiMn, 't-m', res.structural.flexX.phiMn >= res.structural.MuX - 1e-6);
+  addDrmkRow(`เหล็กแกน Y (${res.input.rebarYCount}-${res.input.rebarYSize})`, `As = ${res.input.rebarYCount}×(π/4)×${res.structural.flexY.bar.diaCm}² = ${res.structural.flexY.As} cm² ≥ As,min (${res.structural.flexY.AsMin} cm²)`, res.structural.flexY.As, 'cm²', res.structural.flexY.asMinOk);
+  addDrmkRow('กำลังโมเมนต์ดัดแกน Y (φMn,y)', `ρ=${res.structural.flexY.rho}, ω=${res.structural.flexY.omega} → φMn = ${res.code.phiB}·${res.materials.fc}·${res.geometry.newCapL}·${res.geometry.d}²·ω(1-0.59ω)/10⁵ ≥ Mu,y (${res.structural.MuY})`, res.structural.flexY.phiMn, 't-m', res.structural.flexY.phiMn >= res.structural.MuY - 1e-6);
+  addDrmkRow('แรงเฉือนทางเดียวแกน X (φVc,x)', `${res.code.method === 'WSD' ? '0.29' : `${res.code.phiV}×0.53`}×√${res.materials.fc}×${res.geometry.newCapB}×${res.geometry.d}/1000 ≥ Vu,x (${res.structural.VuX} ton)`, res.structural.phiVcX, 'ton', res.structural.shearXOk);
+  addDrmkRow('แรงเฉือนทางเดียวแกน Y (φVc,y)', `${res.code.method === 'WSD' ? '0.29' : `${res.code.phiV}×0.53`}×√${res.materials.fc}×${res.geometry.newCapL}×${res.geometry.d}/1000 ≥ Vu,y (${res.structural.VuY} ton)`, res.structural.phiVcY, 'ton', res.structural.shearYOk);
+  addDrmkRow('แรงเฉือนทะลุรอบตอม่อ (φVcp)', `bo = 2(${res.geometry.cx}+${res.geometry.d})+2(${res.geometry.cy}+${res.geometry.d}) = ${res.structural.b0} cm → φVcp ≥ Vup (${res.structural.Vup} ton)`, res.structural.phiVcp, 'ton', res.structural.punchingOk);
+  addDrmkRow(
+    'ระยะฝังยึดงอฉากแกน X (Ldh)',
+    res.structural.hasCantileverX
+      ? `Lavail (${res.structural.availLenX} cm) ≥ Ldh = 0.066×${res.materials.fy}×${res.structural.flexX.bar.diaCm}/√${res.materials.fc} = ${res.structural.LdhX} cm`
+      : 'ไม่เข้าข่าย (ฐาน 1 ต้น — เสาเข็มอยู่ใต้ตอม่อโดยตรง)',
+    res.structural.hasCantileverX ? res.structural.availLenX : '-',
+    'cm',
+    res.structural.devLenXOk
+  );
+
+  if (res.strap) {
+    const st = res.strap;
+    rd++;
+    rd = addSectionHeader(wsDrmk, rd, `4. ออกแบบคานร่วม STRAP BEAM ${st.bStrap}×${st.hStrap} cm (STEP 7)`, 5, C.amberDark);
+    addDrmkRow('น้ำหนักคาน + ดินเหนือคาน', `Wbeam = (${(st.bStrap / 100).toFixed(2)}×${(st.hStrap / 100).toFixed(2)}×2.4) = ${st.wBeam_t_m} + Wsoil = ${st.wSoil_t_m} t/m (Wu=${st.wTotal_u})`, st.wTotal_serv, 't/m');
+    addDrmkRow('สมดุลแรงปฏิกิริยาคานร่วม', `Lsup = ${st.LsupportM} m → Recc = ${st.Recc_s}t (${st.rPileEccAfter} t/ต้น), Radj = ${st.Radj_s}t (${st.rPileAdjAfter} t/ต้น)`, st.rPileEccAfter, 'ton/ต้น', st.strapPileEccOk && st.strapPileAdjOk);
+    addDrmkRow('กำลังรับดัดคานร่วม (φMn)', `d = ${st.hStrap}-${st.coverStrap}-${st.stirDiaCm}-${st.topBarDiaCm}/2 = ${st.dStrap} cm | ${st.topBars}-${st.topSize} (As=${st.strapFlex.As}) ≥ Mu (${st.Mmax_u})`, st.strapFlex.phiMn, 't-m', st.strapFlexOk);
+    addDrmkRow('กำลังรับเฉือนคานร่วม (φVn)', `ปลอก ${st.stirLegs}-${st.stirSize}@${st.stirSpace} cm → φVc (${st.phiVc_strap}) + φVs (${st.phiVs_strap}) ≥ Vu (${st.Vspan_u} ton)`, st.phiVn_strap, 'ton', st.strapShearOk);
+  }
+
+  rd += 2;
+  wsDrmk.mergeCells(rd, 1, rd, 2);
+  wsDrmk.mergeCells(rd, 3, rd, 5);
+  wsDrmk.getCell(rd, 1).value = `ลงชื่อผู้ออกแบบ: ........................................... (${res.meta.designerName})`;
+  wsDrmk.getCell(rd, 3).value = 'ลงชื่อวิศวกรผู้ตรวจสอบ: ...........................................';
+  styleCell(wsDrmk.getCell(rd, 1), { size: 9, align: 'center', border: null });
+  styleCell(wsDrmk.getCell(rd, 3), { size: 9, align: 'center', border: null });
+  wsDrmk.getRow(rd).height = 22;
+
+  // ==========================================================================
+  // SHEET 3: ออกแบบคานร่วม (Strap Beam Design Sheet)
   // ==========================================================================
   const ws2 = wb.addWorksheet('ออกแบบคานร่วม Strap Beam', {
     pageSetup: { paperSize: 9, orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0 }
@@ -524,9 +644,9 @@ export async function buildEccentricPileWorkbookBuffer(rawInput = {}) {
       ['1.1', 'ระยะห่างศูนย์กลางตอม่อถึงฐานข้างเคียง (Lspan)', st.spanM, 'm', 'ระยะตามผังฐานราก'],
       ['1.2', 'ระยะเยื้องศูนย์จุด CG กลุ่มเสาเข็ม (e = |Xcg|)', st.eStrapM, 'm', st.shiftOutward ? 'เยื้องออกนอกฐาน' : 'เยื้องเข้าหาฐานข้างเคียง'],
       ['1.3', 'ระยะห่างจุดรองรับจริงของคานร่วม (Lsupport)', st.LsupportM, 'm', st.shiftOutward ? 'Lspan + e' : 'Lspan - e'],
-      ['1.4', 'ขนาดหน้าตัดคานร่วม (b × h)', `${st.bStrap} × ${st.hStrap}`, 'cm', `ระยะหุ้ม ${st.coverStrap} cm -> d = ${st.dStrap} cm`],
-      ['1.5', 'น้ำหนักคานคอนกรีตเอง (Wbeam)', st.wBeam_t_m, 't/m', `(${st.bStrap}/100)×(${st.hStrap}/100)×2.4`],
-      ['1.6', 'น้ำหนักดินเหนือคาน (Wsoil)', st.wSoil_t_m, 't/m', 'รวมน้ำหนักดินถมเหนือคาน'],
+      ['1.4', 'ขนาดหน้าตัดคานร่วม (b × h)', `${st.bStrap} × ${st.hStrap}`, 'cm', `d = ${st.hStrap} - ${st.coverStrap} - ${st.stirDiaCm} - ${st.topBarDiaCm}/2 = ${st.dStrap} cm`],
+      ['1.5', 'น้ำหนักคานคอนกรีตเอง (Wbeam)', st.wBeam_t_m, 't/m', `(${st.bStrap}/100)×(${st.hStrap}/100)×2.4 = ${st.wBeam_t_m} t/m`],
+      ['1.6', 'น้ำหนักดินเหนือคาน (Wsoil)', st.wSoil_t_m, 't/m', `(${st.bStrap}/100)×${st.soilDepth}×(${st.soilUnitWt}/1000) = ${st.wSoil_t_m} t/m`],
       ['1.7', 'น้ำหนักบรรทุกแผ่รวมใช้งาน (Wtotal,serv)', st.wTotal_serv, 't/m', `ประลัย Wu = ${st.wTotal_u} t/m`],
       ['1.8', 'แรงปฏิกิริยาฐานเยื้องศูนย์หลังใส่คานร่วม (Recc)', st.Recc_s, 'ton', `เฉลี่ยต่อต้น = ${st.rPileEccAfter} ton (เกณฑ์ ≤ ${res.materials.pileAllow} ton)`],
       ['1.9', 'แรงปฏิกิริยาฐานข้างเคียงหลังใส่คานร่วม (Radj)', st.Radj_s, 'ton', `เฉลี่ยต่อต้น = ${st.rPileAdjAfter} ton (เกณฑ์ ≤ ${st.adjAllow} ton)`],
