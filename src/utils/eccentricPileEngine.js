@@ -386,6 +386,138 @@ export const ECCENTRIC_PILE_PRESETS = [
       strapStirrupLegs: 2,
       strapStirrupSpacing: 15
     }
+  },
+  {
+    id: 'siam_4pile',
+    badge: 'ตัวอย่าง 5 (ม.สยาม 4 ต้น)',
+    name: 'F4-SIAM — ฐาน 4 ต้น + โมเมนต์ 2 แกน (ตรงบทความ ม.สยาม รูปที่ 9)',
+    subtitle: 'P = 100 ตัน, Mx = 10 t-m, My = 16 t-m, เข็ม P1 เยื้อง (-25, -15 ซม.) -> R = 34.35 / 23.23 / 14.48 / 27.94 ตัน',
+    data: {
+      projectName: 'ตัวอย่างตรวจสอบตามบทความวิชาการ ม.สยาม (รูปที่ 9)',
+      ownerName: 'ฝ่ายวิศวกรรมโครงสร้าง',
+      locationName: 'หน้างานก่อสร้าง',
+      footingName: 'F4-SIAM (4 ต้น + โมเมนต์ 2 แกน)',
+      designerName: 'ยุทธการ คำกลอน',
+      calcDate: new Date().toISOString().slice(0, 10),
+      designCode: 'MR2566',
+      fc: 240,
+      fy: 4000,
+      pileShape: 'round',
+      pileLabel: 'Ø40',
+      pileSizeCm: 40,
+      pileSafeLoad: 35,
+      overloadAllowPct: 10,
+      cx: 50,
+      cy: 50,
+      capL: 280,
+      capB: 280,
+      capH: 85,
+      effectiveDepthDeduction: 12,
+      edgeFactorD: 1.0,
+      loadPD: 60,
+      loadPL: 40,
+      momentMDx: 6,
+      momentMLx: 4,
+      momentMDy: 10,
+      momentMLy: 6,
+      includeCapWeight: false,
+      rebarXCount: 12,
+      rebarXSize: 'DB20',
+      rebarYCount: 12,
+      rebarYSize: 'DB20',
+      topBottomCage: false,
+      piles: [
+        { id: 1, x0: 100, y0: 100, dx: -25, dy: -15 },
+        { id: 2, x0: -100, y0: 100, dx: 0, dy: 0 },
+        { id: 3, x0: -100, y0: -100, dx: 0, dy: 0 },
+        { id: 4, x0: 100, y0: -100, dx: 0, dy: 0 }
+      ],
+      enableStrapBeam: false,
+      strapSpanM: 6.0,
+      strapAdjPD: 60,
+      strapAdjPL: 40,
+      strapAdjPileCount: 4,
+      strapAdjPileSafe: 35,
+      strapB: 40,
+      strapH: 80,
+      strapCover: 5.0,
+      strapSoilDepthM: 1.0,
+      strapSoilUnitWt: 1800,
+      strapTopBars: 4,
+      strapTopSize: 'DB25',
+      strapBotBars: 2,
+      strapBotSize: 'DB16',
+      strapStirrupSize: 'DB12',
+      strapStirrupLegs: 2,
+      strapStirrupSpacing: 15
+    }
+  },
+  {
+    id: 'siam_6pile',
+    badge: 'ตัวอย่าง 6 (ฐาน 6 ต้น)',
+    name: 'F6-SIAM — ฐานกลุ่ม 6 ต้น + โมเมนต์ 2 แกน (อ้างอิง ม.สยาม รูปที่ 10)',
+    subtitle: 'P = 180 ตัน, Mx = -20 t-m, My = 30 t-m, เสาเข็ม 6 ต้นเยื้องศูนย์ครบทุกต้น เช็คสมดุล 2 แกนเต็มรูปแบบ',
+    data: {
+      projectName: 'ตัวอย่างฐานรากกลุ่ม 6 ต้น อ้างอิง ม.สยาม (รูปที่ 10)',
+      ownerName: 'ฝ่ายวิศวกรรมโครงสร้าง',
+      locationName: 'หน้างานก่อสร้าง',
+      footingName: 'F6-SIAM (6 ต้น + โมเมนต์ 2 แกน)',
+      designerName: 'ยุทธการ คำกลอน',
+      calcDate: new Date().toISOString().slice(0, 10),
+      designCode: 'MR2566',
+      fc: 240,
+      fy: 4000,
+      pileShape: 'round',
+      pileLabel: 'Ø40',
+      pileSizeCm: 40,
+      pileSafeLoad: 40,
+      overloadAllowPct: 10,
+      cx: 60,
+      cy: 60,
+      capL: 400,
+      capB: 250,
+      capH: 95,
+      effectiveDepthDeduction: 12,
+      edgeFactorD: 1.0,
+      loadPD: 110,
+      loadPL: 70,
+      momentMDx: -12,
+      momentMLx: -8,
+      momentMDy: 18,
+      momentMLy: 12,
+      includeCapWeight: false,
+      rebarXCount: 14,
+      rebarXSize: 'DB25',
+      rebarYCount: 16,
+      rebarYSize: 'DB20',
+      topBottomCage: false,
+      piles: [
+        { id: 1, x0: -150, y0: -75, dx: -12, dy: 10 },
+        { id: 2, x0: 0, y0: -75, dx: -8, dy: 6 },
+        { id: 3, x0: 150, y0: -75, dx: 5, dy: -18 },
+        { id: 4, x0: -150, y0: 75, dx: 14, dy: 5 },
+        { id: 5, x0: 0, y0: 75, dx: -8, dy: 8 },
+        { id: 6, x0: 150, y0: 75, dx: -5, dy: 14 }
+      ],
+      enableStrapBeam: false,
+      strapSpanM: 6.0,
+      strapAdjPD: 100,
+      strapAdjPL: 60,
+      strapAdjPileCount: 6,
+      strapAdjPileSafe: 40,
+      strapB: 40,
+      strapH: 85,
+      strapCover: 5.0,
+      strapSoilDepthM: 1.0,
+      strapSoilUnitWt: 1800,
+      strapTopBars: 5,
+      strapTopSize: 'DB25',
+      strapBotBars: 2,
+      strapBotSize: 'DB20',
+      strapStirrupSize: 'DB12',
+      strapStirrupLegs: 2,
+      strapStirrupSpacing: 15
+    }
   }
 ];
 
@@ -425,7 +557,15 @@ function solvePileReactions(pilesRel, P, My_tm, Mx_tm) {
     const kx = (My_tcm * Ixx - Mx_tcm * Ixy) / det;
     const ky = (Mx_tcm * Iyy - My_tcm * Ixy) / det;
     const reactions = pilesRel.map((p) => P / n + kx * p.xr + ky * p.yr);
-    return { reactions, mode: 'biaxial_2d', mParallel: 0, mPerp: 0, axisLenCm: 0 };
+    return {
+      reactions,
+      mode: 'biaxial_2d',
+      mParallel: 0,
+      mPerp: 0,
+      axisLenCm: 0,
+      mCoeff: kx * 100, // t/m (matches Siam U paper m = (My*Ix - Mx*Ixy)/(Ix*Iy - Ixy^2))
+      nCoeff: ky * 100  // t/m (matches Siam U paper n = (Mx*Iy - My*Ixy)/(Ix*Iy - Ixy^2))
+    };
   }
 
   // Collinear / 2-pile group: exact projection along pile line + perpendicular moment carried by tie beam
@@ -467,7 +607,18 @@ function solvePileReactions(pilesRel, P, My_tm, Mx_tm) {
   });
 
   const reactions = sCoords.map((s) => P / n + (mParallel * 100 * s) / Math.max(sumS2, 1e-6));
-  return { reactions, mode: 'collinear_axis', mParallel, mPerp, axisLenCm: bestDist, ux, uy };
+  const kAxis = (mParallel * 100) / Math.max(sumS2, 1e-6);
+  return {
+    reactions,
+    mode: 'collinear_axis',
+    mParallel,
+    mPerp,
+    axisLenCm: bestDist,
+    ux,
+    uy,
+    mCoeff: kAxis * ux * 100,
+    nCoeff: kAxis * uy * 100
+  };
 }
 
 // ============================================================================
@@ -1190,12 +1341,25 @@ export function calculateEccentricPile(rawInput = {}) {
       sumX2: r2(sumX2),
       sumY2: r2(sumY2),
       sumXY: r2(sumXY),
+      Ix_m2: r4(sumY2 / 10000),
+      Iy_m2: r4(sumX2 / 10000),
+      Ixy_m2: r4(sumXY / 10000),
+      mCoeff_serv: r4(servSolved.mCoeff || 0),
+      nCoeff_serv: r4(servSolved.nCoeff || 0),
+      mCoeff_u: r4(factSolved.mCoeff || 0),
+      nCoeff_u: r4(factSolved.nCoeff || 0),
       solverMode: servSolved.mode,
       axisLenCm: r2(servSolved.axisLenCm || 0)
     },
     loads: {
       PD: r2(PD),
       PL: r2(PL),
+      MDx: r2(MDx),
+      MLx: r2(MLx),
+      MDy: r2(MDy),
+      MLy: r2(MLy),
+      Mxo_serv: r2(MDx + MLx),
+      Myo_serv: r2(MDy + MLy),
       Wf: r2(Wf),
       P_serv_col: r2(P_serv_col),
       P_serv: r2(P_serv),
@@ -1257,6 +1421,8 @@ export function calculateEccentricPile(rawInput = {}) {
       LdhY: r2(LdhY),
       availLenX: r2(availLenX),
       availLenY: r2(availLenY),
+      hasCantileverX,
+      hasCantileverY,
       devLenXOk,
       devLenYOk
     },

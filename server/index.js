@@ -10,6 +10,7 @@ import multer from 'multer';
 import { DataService, connectDB, DEFAULT_OWNER } from './db.js';
 import { buildBbsWorkbookBuffer, buildOffcutsWorkbookBuffer } from './excelExporter.js';
 import { buildEccentricPileWorkbookBuffer } from './eccentricPileExcel.js';
+import { buildEccentricPileDxf, buildEccentricPileLsp } from './eccentricPileCad.js';
 import {
   DEFAULT_CAD_LAYERS,
   extractVectorsFromPdfBase64,
@@ -787,6 +788,39 @@ app.post('/api/eccentric-pile/export.xlsx', async (req, res) => {
   }
 });
 
+// Export แบบแปลน + รูปตัดฐานรากเยื้องศูนย์ & คานร่วม (.DXF เลือกเวอร์ชัน AutoCAD 2007-2022 / R12 ได้!)
+app.post('/api/eccentric-pile/export.dxf', async (req, res) => {
+  try {
+    const payload = req.body || {};
+    const version = String(req.query.version || payload.dxfVersion || '2007').toUpperCase();
+    const dxf = buildEccentricPileDxf(payload, version);
+    const rawName = String(payload.footingName || 'Footing').replace(/[\\/:*?"<>|\r\n]+/g, '').trim().slice(0, 32) || 'Footing';
+    const fileName = `แบบขยายเสาเข็มเยื้องศูนย์_${rawName}_CAD${version}.dxf`;
+    res.setHeader('Content-Type', 'application/dxf; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}`);
+    res.send(dxf);
+  } catch (err) {
+    console.error('[Export Eccentric Pile DXF Error]', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Export แบบแปลน + รูปตัดฐานรากเยื้องศูนย์ & คานร่วม (.LSP AutoLISP เปิดได้ทุกเวอร์ชัน 2007-2025)
+app.post('/api/eccentric-pile/export.lsp', async (req, res) => {
+  try {
+    const payload = req.body || {};
+    const lsp = buildEccentricPileLsp(payload);
+    const rawName = String(payload.footingName || 'Footing').replace(/[\\/:*?"<>|\r\n]+/g, '').trim().slice(0, 32) || 'Footing';
+    const fileName = `แบบขยายเสาเข็มเยื้องศูนย์_${rawName}.lsp`;
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}`);
+    res.send(lsp);
+  } catch (err) {
+    console.error('[Export Eccentric Pile LSP Error]', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Export CSV (legacy – ยังคงไว้เพื่อ AutoCAD DataLink)
 app.get('/api/rebar/export/bbs.csv', async (req, res) => {
   try {
@@ -1336,15 +1370,16 @@ app.get('/api/cad-ai/jobs/:id/source-image', async (req, res) => {
   }
 });
 
-// Export DXF (Full High-Detail + Thai/English Unicode Text!)
+// Export DXF (Full High-Detail + Selectable AutoCAD Version 2007-2022 / R12 + Thai Unicode!)
 app.get('/api/cad-ai/jobs/:id/export.dxf', async (req, res) => {
   try {
     const job = await DataService.getCadAiJobById(req.params.id);
     if (!job) return res.status(404).send('Not found');
     const fullJob = await resolveFullJobForExport(job);
-    const dxf = generateDxf(fullJob);
+    const version = String(req.query.version || '2007').toUpperCase();
+    const dxf = generateDxf(fullJob, { version });
     res.setHeader('Content-Type', 'application/dxf; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="cad_${job.id}.dxf"`);
+    res.setHeader('Content-Disposition', `attachment; filename="cad_${job.id}_${version}.dxf"`);
     res.send(dxf);
   } catch (err) {
     res.status(500).send('ERROR: ' + err.message);

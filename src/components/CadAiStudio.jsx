@@ -66,6 +66,7 @@ export default function CadAiStudio({ showFeedback }) {
   const [underlayOpacity, setUnderlayOpacity] = useState(0);
   const [viewMode, setViewMode] = useState('cad'); // 'cad' | 'pdf'
   const [pdfPage, setPdfPage] = useState(1);
+  const [dxfVersion, setDxfVersion] = useState('2007');
 
   const loadJobs = async (silent = false) => {
     if (!silent) setLoading(true);
@@ -1079,9 +1080,21 @@ export default function CadAiStudio({ showFeedback }) {
               </button>
 
               <div className="flex flex-wrap items-center gap-1.5">
+                <select
+                  value={dxfVersion}
+                  onChange={(e) => setDxfVersion(e.target.value)}
+                  title="เลือกเวอร์ชัน AutoCAD สำหรับไฟล์ .DXF"
+                  className="px-2 py-2 rounded-xl bg-slate-800 text-slate-100 text-[11px] font-bold border border-slate-700"
+                >
+                  <option value="2007">CAD 2007</option>
+                  <option value="2010">CAD 2010</option>
+                  <option value="2013">CAD 2013</option>
+                  <option value="2018">CAD 2018–22</option>
+                  <option value="R12">R12 สากล</option>
+                </select>
                 <a
-                  href={api.getCadAiDxfUrl(selectedJob.id)}
-                  download={`cad_${selectedJob.id}.dxf`}
+                  href={api.getCadAiDxfUrl(selectedJob.id, dxfVersion)}
+                  download={`cad_${selectedJob.id}_${dxfVersion}.dxf`}
                   className="px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold flex items-center gap-1"
                 >
                   <Download className="w-3.5 h-3.5" /> .DXF

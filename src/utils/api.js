@@ -150,7 +150,7 @@ export const api = {
   saveCadAiEntities: (id, payload) => request(`/cad-ai/jobs/${id}/entities`, { method: 'PUT', body: JSON.stringify(payload) }),
   markCadAiDrawn: (id) => request(`/cad-ai/jobs/${id}/mark-drawn`, { method: 'POST' }),
   deleteCadAiJob: (id) => request(`/cad-ai/jobs/${id}`, { method: 'DELETE' }),
-  getCadAiDxfUrl: (id) => `${BASE_URL}/cad-ai/jobs/${id}/export.dxf`,
+  getCadAiDxfUrl: (id, version = '2007') => `${BASE_URL}/cad-ai/jobs/${id}/export.dxf?version=${encodeURIComponent(version)}`,
   getCadAiLspUrl: (id) => `${BASE_URL}/cad-ai/jobs/${id}/export.lsp`,
   getCadAiScrUrl: (id) => `${BASE_URL}/cad-ai/jobs/${id}/export.scr`,
   getCadAiPdfUrl: (id) => `${BASE_URL}/cad-ai/jobs/${id}/source.pdf`,
@@ -177,6 +177,64 @@ export const api = {
     const fileName = match
       ? decodeURIComponent(match[1])
       : `รายการคำนวณเสาเข็มเยื้องศูนย์_${new Date().toISOString().slice(0, 10)}.xlsx`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    return fileName;
+  },
+  exportEccentricPileDxf: async (payload, version = '2007') => {
+    const token = getToken();
+    const response = await fetch(`${BASE_URL}/eccentric-pile/export.dxf?version=${encodeURIComponent(version)}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+      },
+      body: JSON.stringify({ ...payload, dxfVersion: version })
+    });
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
+      throw new Error(errorData.error || `Export DXF failed (${response.status})`);
+    }
+    const blob = await response.blob();
+    const disposition = response.headers.get('Content-Disposition') || '';
+    const match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+    const fileName = match
+      ? decodeURIComponent(match[1])
+      : `แบบขยายเสาเข็มเยื้องศูนย์_CAD${version}.dxf`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    return fileName;
+  },
+  exportEccentricPileLsp: async (payload) => {
+    const token = getToken();
+    const response = await fetch(`${BASE_URL}/eccentric-pile/export.lsp`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+      },
+      body: JSON.stringify(payload)
+    });
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
+      throw new Error(errorData.error || `Export LSP failed (${response.status})`);
+    }
+    const blob = await response.blob();
+    const disposition = response.headers.get('Content-Disposition') || '';
+    const match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+    const fileName = match ? decodeURIComponent(match[1]) : 'แบบขยายเสาเข็มเยื้องศูนย์.lsp';
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;

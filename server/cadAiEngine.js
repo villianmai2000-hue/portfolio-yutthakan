@@ -1472,129 +1472,365 @@ function toAutoCadUnicode(str, forLispString = false) {
 }
 
 // =========================================================================
-// 5. Export AutoCAD DXF (Opens directly in AutoCAD 2022 / SketchUp / BricsCAD)
-//    Includes STYLE AI_THAI (tahoma.ttf) + \U+XXXX Thai Unicode + Rotation!
 // =========================================================================
-export function generateDxf(job) {
-  const layers = job.layers && job.layers.length > 0 ? job.layers : DEFAULT_CAD_LAYERS;
+// 5. Export AutoCAD DXF — Multi-Version Compliant (R12, 2007, 2010, 2013, 2018-2022)
+//    Includes STYLE AI_THAI (tahoma.ttf) + \U+XXXX Thai Unicode + Linetypes + Rotation!
+// =========================================================================
+export const DXF_VERSIONS = {
+  R12:  { code: 'AC1009', label: 'AutoCAD R12 สากล (เปิดได้ทุกเวอร์ชัน 2000–2025)' },
+  2007: { code: 'AC1021', label: 'AutoCAD 2007–2009 (AC1021)' },
+  2010: { code: 'AC1024', label: 'AutoCAD 2010–2012 (AC1024)' },
+  2013: { code: 'AC1027', label: 'AutoCAD 2013–2017 (AC1027)' },
+  2018: { code: 'AC1032', label: 'AutoCAD 2018–2022+ (AC1032)' }
+};
+
+export function generateDxf(job, options = {}) {
+  const verKey = String(options.version || '2007').toUpperCase();
+  const verMeta = DXF_VERSIONS[verKey] || DXF_VERSIONS[2007];
+  const isR12 = verMeta.code === 'AC1009';
+
+  const rawLayers = job.layers && job.layers.length > 0 ? job.layers : DEFAULT_CAD_LAYERS;
+  const layerMap = new Map();
+  layerMap.set('0', { name: '0', color: 7, linetype: 'CONTINUOUS' });
+  for (const lyr of rawLayers) {
+    const nm = String(lyr.name || '0');
+    layerMap.set(nm, { name: nm, color: Number(lyr.color) || 7, linetype: lyr.linetype || 'CONTINUOUS' });
+  }
   const entities = Array.isArray(job.entities) ? job.entities : [];
+  for (const e of entities) {
+    const nm = String(e.layer || 'S-CONC');
+    if (!layerMap.has(nm)) layerMap.set(nm, { name: nm, color: 7, linetype: 'CONTINUOUS' });
+  }
+  const layers = [...layerMap.values()];
+
   const out = [];
   const p = (code, val) => { out.push(String(code), String(val)); };
 
-  // HEADER
-  p(0, 'SECTION');
-  p(2, 'HEADER');
-  p(9, '$ACADVER'); p(1, 'AC1009');
-  p(9, '$INSUNITS'); p(70, 4); // Millimeters
-  p(0, 'ENDSEC');
-
-  // TABLES (Layers + Thai TrueType Text Style)
-  p(0, 'SECTION');
-  p(2, 'TABLES');
-  p(0, 'TABLE');
-  p(2, 'LAYER');
-  p(70, layers.length);
-  for (const lyr of layers) {
-    p(0, 'LAYER');
-    p(2, lyr.name || '0');
-    p(70, 0);
-    p(62, Number(lyr.color) || 7);
-    p(6, 'CONTINUOUS');
+  // Compute drawing bounding box for initial VPORT framing
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  const grow = (x, y) => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    if (x < minX) minX = x;
+    if (y < minY) minY = y;
+    if (x > maxX) maxX = x;
+    if (y > maxY) maxY = y;
+  };
+  for (const e of entities) {
+    if (e.type === 'LINE' || e.type === 'DIM') { grow(e.x1, e.y1); grow(e.x2, e.y2); }
+    else if (e.type === 'RECT') { grow(e.x, e.y); grow(e.x + e.w, e.y + e.h); }
+    else if (e.type === 'CIRCLE') { grow(e.cx - e.r, e.cy - e.r); grow(e.cx + e.r, e.cy + e.r); }
+    else if (e.type === 'POLYLINE' && Array.isArray(e.points)) e.points.forEach(pt => grow(pt[0], pt[1]));
+    else if (e.type === 'TEXT') grow(e.x, e.y);
   }
-  p(0, 'ENDTAB');
+  if (!Number.isFinite(minX)) { minX = 0; minY = 0; maxX = 5000; maxY = 5000; }
+  const viewCx = (minX + maxX) / 2;
+  const viewCy = (minY + maxY) / 2;
+  const viewH = Math.max(maxY - minY, (maxX - minX) * 0.65, 1000) * 1.18;
 
-  // STYLE table with tahoma.ttf so Thai Unicode displays cleanly (never ???)
-  p(0, 'TABLE');
-  p(2, 'STYLE');
-  p(70, 1);
-  p(0, 'STYLE');
-  p(2, 'AI_THAI');
-  p(70, 0);
-  p(40, 0.0);
-  p(41, 1.0);
-  p(50, 0.0);
-  p(71, 0);
-  p(42, 100.0);
-  p(3, 'tahoma.ttf');
-  p(4, '');
-  p(0, 'ENDTAB');
-  p(0, 'ENDSEC');
+  // =========================================================================
+  // PATH A: Universal R12 (AC1009) — Opens natively in EVERY AutoCAD 2000-2025
+  // =========================================================================
+  if (isR12) {
+    p(0, 'SECTION'); p(2, 'HEADER');
+    p(9, '$ACADVER'); p(1, 'AC1009');
+    p(9, '$INSUNITS'); p(70, 4);
+    p(9, '$MEASUREMENT'); p(70, 1);
+    p(9, '$LTSCALE'); p(40, 20);
+    p(9, '$EXTMIN'); p(10, minX.toFixed(1)); p(20, minY.toFixed(1)); p(30, 0);
+    p(9, '$EXTMAX'); p(10, maxX.toFixed(1)); p(20, maxY.toFixed(1)); p(30, 0);
+    p(0, 'ENDSEC');
 
-  // ENTITIES
-  p(0, 'SECTION');
-  p(2, 'ENTITIES');
+    p(0, 'SECTION'); p(2, 'TABLES');
+    // LTYPE table (CONTINUOUS, DASHED, CENTER)
+    p(0, 'TABLE'); p(2, 'LTYPE'); p(70, 3);
+    p(0, 'LTYPE'); p(2, 'CONTINUOUS'); p(70, 0); p(3, 'Solid line'); p(72, 65); p(73, 0); p(40, 0.0);
+    p(0, 'LTYPE'); p(2, 'DASHED'); p(70, 0); p(3, 'Dashed __ __ __'); p(72, 65); p(73, 2); p(40, 18.0); p(49, 12.0); p(49, -6.0);
+    p(0, 'LTYPE'); p(2, 'CENTER'); p(70, 0); p(3, 'Center ____ _ ____'); p(72, 65); p(73, 4); p(40, 40.0); p(49, 25.0); p(49, -5.0); p(49, 5.0); p(49, -5.0);
+    p(0, 'ENDTAB');
 
-  const addLine = (layer, x1, y1, x2, y2) => {
-    p(0, 'LINE'); p(8, layer);
-    p(10, x1); p(20, y1); p(30, 0);
-    p(11, x2); p(21, y2); p(31, 0);
+    p(0, 'TABLE'); p(2, 'LAYER'); p(70, layers.length);
+    for (const lyr of layers) {
+      p(0, 'LAYER');
+      p(2, lyr.name);
+      p(70, 0);
+      p(62, lyr.color);
+      p(6, lyr.linetype || 'CONTINUOUS');
+    }
+    p(0, 'ENDTAB');
+
+    p(0, 'TABLE'); p(2, 'STYLE'); p(70, 2);
+    p(0, 'STYLE'); p(2, 'STANDARD'); p(70, 0); p(40, 0.0); p(41, 1.0); p(50, 0.0); p(71, 0); p(42, 100.0); p(3, 'txt'); p(4, '');
+    p(0, 'STYLE'); p(2, 'AI_THAI'); p(70, 0); p(40, 0.0); p(41, 1.0); p(50, 0.0); p(71, 0); p(42, 100.0); p(3, 'tahoma.ttf'); p(4, '');
+    p(0, 'ENDTAB');
+    p(0, 'ENDSEC');
+
+    p(0, 'SECTION'); p(2, 'ENTITIES');
+    const addLineR12 = (layer, x1, y1, x2, y2, ltype) => {
+      p(0, 'LINE'); p(8, layer);
+      if (ltype) p(6, ltype);
+      p(10, x1); p(20, y1); p(30, 0);
+      p(11, x2); p(21, y2); p(31, 0);
+    };
+
+    for (const e of entities) {
+      const layer = e.layer || 'S-CONC';
+      const lt = e.linetype || null;
+      if (e.type === 'LINE') {
+        addLineR12(layer, e.x1, e.y1, e.x2, e.y2, lt);
+      } else if (e.type === 'RECT') {
+        const { x, y, w, h } = e;
+        p(0, 'POLYLINE'); p(8, layer); if (lt) p(6, lt); p(66, 1); p(10, 0); p(20, 0); p(30, 0); p(70, 1);
+        for (const [vx, vy] of [[x, y], [x + w, y], [x + w, y + h], [x, y + h]]) {
+          p(0, 'VERTEX'); p(8, layer); p(10, vx); p(20, vy); p(30, 0);
+        }
+        p(0, 'SEQEND'); p(8, layer);
+      } else if (e.type === 'CIRCLE') {
+        p(0, 'CIRCLE'); p(8, layer); if (lt) p(6, lt);
+        p(10, e.cx); p(20, e.cy); p(30, 0); p(40, e.r);
+      } else if (e.type === 'POLYLINE' && Array.isArray(e.points) && e.points.length >= 2) {
+        p(0, 'POLYLINE'); p(8, layer); if (lt) p(6, lt); p(66, 1);
+        p(10, 0); p(20, 0); p(30, 0); p(70, e.closed ? 1 : 0);
+        for (let i = 0; i < e.points.length; i++) {
+          p(0, 'VERTEX'); p(8, layer);
+          p(10, e.points[i][0]); p(20, e.points[i][1]); p(30, 0);
+        }
+        p(0, 'SEQEND'); p(8, layer);
+      } else if (e.type === 'TEXT') {
+        p(0, 'TEXT'); p(8, layer); p(7, 'AI_THAI');
+        p(10, e.x); p(20, e.y); p(30, 0);
+        p(40, e.height || 100);
+        if (e.rotation) p(50, Number(e.rotation));
+        p(1, toAutoCadUnicode(e.text, false));
+      } else if (e.type === 'DIM') {
+        const dx = e.x2 - e.x1, dy = e.y2 - e.y1, len = Math.hypot(dx, dy) || 1;
+        const nx = -dy / len, ny = dx / len, off = Number(e.offset) || -250;
+        const px1 = e.x1 + nx * off, py1 = e.y1 + ny * off, px2 = e.x2 + nx * off, py2 = e.y2 + ny * off;
+        addLineR12(layer, e.x1, e.y1, px1, py1);
+        addLineR12(layer, e.x2, e.y2, px2, py2);
+        addLineR12(layer, px1, py1, px2, py2);
+        const tick = 45;
+        addLineR12(layer, px1 - tick, py1 - tick, px1 + tick, py1 + tick);
+        addLineR12(layer, px2 - tick, py2 - tick, px2 + tick, py2 + tick);
+        p(0, 'TEXT'); p(8, layer); p(7, 'AI_THAI');
+        p(10, (px1 + px2) / 2); p(20, (py1 + py2) / 2 + 45); p(30, 0);
+        p(40, Math.max(40, Math.min(120, len * 0.06)));
+        p(1, toAutoCadUnicode(e.text || `${(len / 1000).toFixed(2)}`, false));
+      }
+    }
+
+    p(0, 'ENDSEC');
+    p(0, 'EOF');
+    return out.join('\r\n');
+  }
+
+  // =========================================================================
+  // PATH B: Modern Autodesk Spec DXF (2007 AC1021 / 2010 AC1024 / 2013 AC1027 / 2018-2022 AC1032)
+  // Full valid handles, AcDb* subclass markers, LWPOLYLINE, ACDBPLACEHOLDER & DICTIONARY!
+  // =========================================================================
+  let nextHandle = 0x100;
+  const allocHandle = () => (nextHandle++).toString(16).toUpperCase();
+
+  // Reserve fixed system handles (standard Autodesk canonical layout)
+  const H_ROOT_DICT = 'C';
+  const H_GROUP_DICT = 'D';
+  const H_PLOT_DICT = 'E';
+  const H_PLOT_PLACEHOLDER = 'F';
+  const H_MODEL_BR = '1F';
+  const H_PAPER_BR = '1B';
+
+  const body = [];
+  const b = (code, val) => { body.push(String(code), String(val)); };
+
+  // CLASSES (empty)
+  b(0, 'SECTION'); b(2, 'CLASSES'); b(0, 'ENDSEC');
+
+  // TABLES
+  b(0, 'SECTION'); b(2, 'TABLES');
+
+  // VPORT table
+  const hVportTbl = allocHandle();
+  b(0, 'TABLE'); b(2, 'VPORT'); b(5, hVportTbl); b(330, '0'); b(100, 'AcDbSymbolTable'); b(70, 1);
+  b(0, 'VPORT'); b(5, allocHandle()); b(330, hVportTbl); b(100, 'AcDbSymbolTableRecord'); b(100, 'AcDbViewportTableRecord');
+  b(2, '*Active'); b(70, 0);
+  b(10, 0.0); b(20, 0.0); b(11, 1.0); b(21, 1.0);
+  b(12, viewCx.toFixed(1)); b(22, viewCy.toFixed(1));
+  b(40, viewH.toFixed(1)); b(41, 1.6);
+  b(0, 'ENDTAB');
+
+  // LTYPE table (ByBlock, ByLayer, CONTINUOUS, DASHED, CENTER)
+  const hLtypeTbl = allocHandle();
+  b(0, 'TABLE'); b(2, 'LTYPE'); b(5, hLtypeTbl); b(330, '0'); b(100, 'AcDbSymbolTable'); b(70, 5);
+  const addLtype = (name, desc, elems = []) => {
+    const totalLen = elems.reduce((s, v) => s + Math.abs(v), 0);
+    b(0, 'LTYPE'); b(5, allocHandle()); b(330, hLtypeTbl);
+    b(100, 'AcDbSymbolTableRecord'); b(100, 'AcDbLinetypeTableRecord');
+    b(2, name); b(70, 0); b(3, desc); b(72, 65); b(73, elems.length); b(40, totalLen.toFixed(1));
+    for (const el of elems) { b(49, el.toFixed(1)); b(74, 0); }
+  };
+  addLtype('ByBlock', '');
+  addLtype('ByLayer', '');
+  addLtype('CONTINUOUS', 'Solid line');
+  addLtype('DASHED', 'Dashed __ __ __', [12, -6]);
+  addLtype('CENTER', 'Center ____ _ ____', [25, -5, 5, -5]);
+  b(0, 'ENDTAB');
+
+  // LAYER table
+  const hLayerTbl = allocHandle();
+  b(0, 'TABLE'); b(2, 'LAYER'); b(5, hLayerTbl); b(330, '0'); b(100, 'AcDbSymbolTable'); b(70, layers.length);
+  for (const lyr of layers) {
+    b(0, 'LAYER'); b(5, allocHandle()); b(330, hLayerTbl);
+    b(100, 'AcDbSymbolTableRecord'); b(100, 'AcDbLayerTableRecord');
+    b(2, lyr.name); b(70, 0); b(62, lyr.color); b(6, lyr.linetype || 'CONTINUOUS');
+    b(290, 1); b(370, -3); b(390, H_PLOT_PLACEHOLDER);
+  }
+  b(0, 'ENDTAB');
+
+  // STYLE table
+  const hStyleTbl = allocHandle();
+  b(0, 'TABLE'); b(2, 'STYLE'); b(5, hStyleTbl); b(330, '0'); b(100, 'AcDbSymbolTable'); b(70, 2);
+  b(0, 'STYLE'); b(5, allocHandle()); b(330, hStyleTbl); b(100, 'AcDbSymbolTableRecord'); b(100, 'AcDbTextStyleTableRecord');
+  b(2, 'STANDARD'); b(70, 0); b(40, 0.0); b(41, 1.0); b(50, 0.0); b(71, 0); b(42, 100.0); b(3, 'txt'); b(4, '');
+  b(0, 'STYLE'); b(5, allocHandle()); b(330, hStyleTbl); b(100, 'AcDbSymbolTableRecord'); b(100, 'AcDbTextStyleTableRecord');
+  b(2, 'AI_THAI'); b(70, 0); b(40, 0.0); b(41, 1.0); b(50, 0.0); b(71, 0); b(42, 100.0); b(3, 'tahoma.ttf'); b(4, '');
+  b(0, 'ENDTAB');
+
+  // VIEW & UCS (empty required tables)
+  for (const tbl of ['VIEW', 'UCS']) {
+    const hT = allocHandle();
+    b(0, 'TABLE'); b(2, tbl); b(5, hT); b(330, '0'); b(100, 'AcDbSymbolTable'); b(70, 0); b(0, 'ENDTAB');
+  }
+
+  // APPID table
+  const hAppTbl = allocHandle();
+  b(0, 'TABLE'); b(2, 'APPID'); b(5, hAppTbl); b(330, '0'); b(100, 'AcDbSymbolTable'); b(70, 1);
+  b(0, 'APPID'); b(5, allocHandle()); b(330, hAppTbl); b(100, 'AcDbSymbolTableRecord'); b(100, 'AcDbRegAppTableRecord');
+  b(2, 'ACAD'); b(70, 0);
+  b(0, 'ENDTAB');
+
+  // DIMSTYLE table
+  const hDimTbl = allocHandle();
+  b(0, 'TABLE'); b(2, 'DIMSTYLE'); b(5, hDimTbl); b(330, '0'); b(100, 'AcDbSymbolTable'); b(70, 1); b(100, 'AcDbDimStyleTable');
+  b(0, 'DIMSTYLE'); b(105, allocHandle()); b(330, hDimTbl); b(100, 'AcDbSymbolTableRecord'); b(100, 'AcDbDimStyleTableRecord');
+  b(2, 'STANDARD'); b(70, 0);
+  b(0, 'ENDTAB');
+
+  // BLOCK_RECORD table
+  const hBrTbl = allocHandle();
+  b(0, 'TABLE'); b(2, 'BLOCK_RECORD'); b(5, hBrTbl); b(330, '0'); b(100, 'AcDbSymbolTable'); b(70, 2);
+  b(0, 'BLOCK_RECORD'); b(5, H_MODEL_BR); b(330, hBrTbl); b(100, 'AcDbSymbolTableRecord'); b(100, 'AcDbBlockTableRecord'); b(2, '*Model_Space');
+  b(0, 'BLOCK_RECORD'); b(5, H_PAPER_BR); b(330, hBrTbl); b(100, 'AcDbSymbolTableRecord'); b(100, 'AcDbBlockTableRecord'); b(2, '*Paper_Space');
+  b(0, 'ENDTAB');
+  b(0, 'ENDSEC');
+
+  // BLOCKS
+  b(0, 'SECTION'); b(2, 'BLOCKS');
+  const addEmptyBlock = (name, ownerH, isPaper = false) => {
+    b(0, 'BLOCK'); b(5, allocHandle()); b(330, ownerH); b(100, 'AcDbEntity');
+    if (isPaper) b(67, 1);
+    b(8, '0'); b(100, 'AcDbBlockBegin'); b(2, name); b(70, 0); b(10, 0.0); b(20, 0.0); b(30, 0.0); b(3, name); b(1, '');
+    b(0, 'ENDBLK'); b(5, allocHandle()); b(330, ownerH); b(100, 'AcDbEntity');
+    if (isPaper) b(67, 1);
+    b(8, '0'); b(100, 'AcDbBlockEnd');
+  };
+  addEmptyBlock('*Model_Space', H_MODEL_BR, false);
+  addEmptyBlock('*Paper_Space', H_PAPER_BR, true);
+  b(0, 'ENDSEC');
+
+  // ENTITIES (Modern LWPOLYLINE, LINE, CIRCLE, TEXT with valid handles & subclass markers!)
+  b(0, 'SECTION'); b(2, 'ENTITIES');
+
+  const addLineModern = (layer, x1, y1, x2, y2, ltype) => {
+    b(0, 'LINE'); b(5, allocHandle()); b(330, H_MODEL_BR);
+    b(100, 'AcDbEntity'); b(8, layer);
+    if (ltype) b(6, ltype);
+    b(100, 'AcDbLine');
+    b(10, x1); b(20, y1); b(30, 0);
+    b(11, x2); b(21, y2); b(31, 0);
+  };
+
+  const addLwPolyModern = (layer, pts, closed, ltype) => {
+    b(0, 'LWPOLYLINE'); b(5, allocHandle()); b(330, H_MODEL_BR);
+    b(100, 'AcDbEntity'); b(8, layer);
+    if (ltype) b(6, ltype);
+    b(100, 'AcDbPolyline');
+    b(90, pts.length);
+    b(70, closed ? 1 : 0);
+    for (let i = 0; i < pts.length; i++) {
+      b(10, pts[i][0]);
+      b(20, pts[i][1]);
+    }
+  };
+
+  const addTextModern = (layer, x, y, height, txt, rotation = 0) => {
+    b(0, 'TEXT'); b(5, allocHandle()); b(330, H_MODEL_BR);
+    b(100, 'AcDbEntity'); b(8, layer);
+    b(100, 'AcDbText');
+    b(10, x); b(20, y); b(30, 0);
+    b(40, height || 100);
+    b(1, toAutoCadUnicode(txt, false));
+    if (rotation) b(50, Number(rotation));
+    b(7, 'AI_THAI');
+    b(100, 'AcDbText');
   };
 
   for (const e of entities) {
     const layer = e.layer || 'S-CONC';
+    const lt = e.linetype || null;
     if (e.type === 'LINE') {
-      addLine(layer, e.x1, e.y1, e.x2, e.y2);
+      addLineModern(layer, e.x1, e.y1, e.x2, e.y2, lt);
     } else if (e.type === 'RECT') {
       const { x, y, w, h } = e;
-      addLine(layer, x, y, x + w, y);
-      addLine(layer, x + w, y, x + w, y + h);
-      addLine(layer, x + w, y + h, x, y + h);
-      addLine(layer, x, y + h, x, y);
+      addLwPolyModern(layer, [[x, y], [x + w, y], [x + w, y + h], [x, y + h]], true, lt);
     } else if (e.type === 'CIRCLE') {
-      p(0, 'CIRCLE'); p(8, layer);
-      p(10, e.cx); p(20, e.cy); p(30, 0);
-      p(40, e.r);
+      b(0, 'CIRCLE'); b(5, allocHandle()); b(330, H_MODEL_BR);
+      b(100, 'AcDbEntity'); b(8, layer); if (lt) b(6, lt);
+      b(100, 'AcDbCircle');
+      b(10, e.cx); b(20, e.cy); b(30, 0); b(40, e.r);
     } else if (e.type === 'POLYLINE' && Array.isArray(e.points) && e.points.length >= 2) {
-      // Emit genuine connected R12 POLYLINE + VERTEX + SEQEND (continuous single object in AutoCAD!)
-      p(0, 'POLYLINE');
-      p(8, layer);
-      p(66, 1);
-      p(10, 0); p(20, 0); p(30, 0);
-      p(70, e.closed ? 1 : 0);
-      for (let i = 0; i < e.points.length; i++) {
-        p(0, 'VERTEX');
-        p(8, layer);
-        p(10, e.points[i][0]);
-        p(20, e.points[i][1]);
-        p(30, 0);
-      }
-      p(0, 'SEQEND');
-      p(8, layer);
+      addLwPolyModern(layer, e.points, Boolean(e.closed), lt);
     } else if (e.type === 'TEXT') {
-      p(0, 'TEXT'); p(8, layer); p(7, 'AI_THAI');
-      p(10, e.x); p(20, e.y); p(30, 0);
-      p(40, e.height || 100);
-      if (e.rotation) { p(50, Number(e.rotation)); }
-      p(1, toAutoCadUnicode(e.text, false));
+      addTextModern(layer, e.x, e.y, e.height, e.text, e.rotation || 0);
     } else if (e.type === 'DIM') {
-      // Draw explicit architectural dimension lines + ticks + label
-      const dx = e.x2 - e.x1;
-      const dy = e.y2 - e.y1;
-      const len = Math.hypot(dx, dy) || 1;
-      const nx = -dy / len;
-      const ny = dx / len;
-      const off = Number(e.offset) || -250;
-      const px1 = e.x1 + nx * off;
-      const py1 = e.y1 + ny * off;
-      const px2 = e.x2 + nx * off;
-      const py2 = e.y2 + ny * off;
-      addLine(layer, e.x1, e.y1, px1, py1);
-      addLine(layer, e.x2, e.y2, px2, py2);
-      addLine(layer, px1, py1, px2, py2);
+      const dx = e.x2 - e.x1, dy = e.y2 - e.y1, len = Math.hypot(dx, dy) || 1;
+      const nx = -dy / len, ny = dx / len, off = Number(e.offset) || -250;
+      const px1 = e.x1 + nx * off, py1 = e.y1 + ny * off, px2 = e.x2 + nx * off, py2 = e.y2 + ny * off;
+      addLineModern(layer, e.x1, e.y1, px1, py1);
+      addLineModern(layer, e.x2, e.y2, px2, py2);
+      addLineModern(layer, px1, py1, px2, py2);
       const tick = 45;
-      addLine(layer, px1 - tick, py1 - tick, px1 + tick, py1 + tick);
-      addLine(layer, px2 - tick, py2 - tick, px2 + tick, py2 + tick);
-      const labelText = e.text || `${(len / 1000).toFixed(2)}`;
-      p(0, 'TEXT'); p(8, layer); p(7, 'AI_THAI');
-      p(10, (px1 + px2) / 2); p(20, (py1 + py2) / 2 + 45); p(30, 0);
-      p(40, Math.max(40, Math.min(120, len * 0.06)));
-      p(1, toAutoCadUnicode(labelText, false));
+      addLineModern(layer, px1 - tick, py1 - tick, px1 + tick, py1 + tick);
+      addLineModern(layer, px2 - tick, py2 - tick, px2 + tick, py2 + tick);
+      addTextModern(layer, (px1 + px2) / 2, (py1 + py2) / 2 + 45, Math.max(40, Math.min(120, len * 0.06)), e.text || `${(len / 1000).toFixed(2)}`, 0);
     }
   }
+  b(0, 'ENDSEC');
 
+  // OBJECTS (Required root dictionary, ACAD_GROUP, ACAD_PLOTSTYLENAME & ACDBPLACEHOLDER)
+  b(0, 'SECTION'); b(2, 'OBJECTS');
+  b(0, 'DICTIONARY'); b(5, H_ROOT_DICT); b(330, '0'); b(100, 'AcDbDictionary'); b(281, 1);
+  b(3, 'ACAD_GROUP'); b(350, H_GROUP_DICT);
+  b(3, 'ACAD_PLOTSTYLENAME'); b(350, H_PLOT_DICT);
+  b(0, 'DICTIONARY'); b(5, H_GROUP_DICT); b(330, H_ROOT_DICT); b(100, 'AcDbDictionary'); b(281, 1);
+  b(0, 'ACDBDICTIONARYWDFLT'); b(5, H_PLOT_DICT); b(330, H_ROOT_DICT); b(100, 'AcDbDictionary'); b(281, 1);
+  b(3, 'Normal'); b(350, H_PLOT_PLACEHOLDER); b(100, 'AcDbDictionaryWithDefault'); b(340, H_PLOT_PLACEHOLDER);
+  b(0, 'ACDBPLACEHOLDER'); b(5, H_PLOT_PLACEHOLDER); b(330, H_PLOT_DICT);
+  b(0, 'ENDSEC');
+  b(0, 'EOF');
+
+  // Prepend HEADER with exact $HANDSEED > max used handle!
+  const handSeed = (nextHandle + 16).toString(16).toUpperCase();
+  p(0, 'SECTION'); p(2, 'HEADER');
+  p(9, '$ACADVER'); p(1, verMeta.code);
+  p(9, '$DWGCODEPAGE'); p(3, 'ANSI_874');
+  p(9, '$INSUNITS'); p(70, 4);
+  p(9, '$MEASUREMENT'); p(70, 1);
+  p(9, '$LTSCALE'); p(40, 20);
+  p(9, '$HANDSEED'); p(5, handSeed);
+  p(9, '$EXTMIN'); p(10, minX.toFixed(1)); p(20, minY.toFixed(1)); p(30, 0);
+  p(9, '$EXTMAX'); p(10, maxX.toFixed(1)); p(20, maxY.toFixed(1)); p(30, 0);
   p(0, 'ENDSEC');
-  p(0, 'EOF');
-  return out.join('\r\n');
+
+  return [...out, ...body].join('\r\n');
 }
 
 // =========================================================================
