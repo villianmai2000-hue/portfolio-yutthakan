@@ -161,6 +161,10 @@ export const ECCENTRIC_PILE_PRESETS = [
       capH: 50,
       effectiveDepthDeduction: 15,
       edgeFactorD: 1.0,
+      expandMode: 'min_1d',
+      roundCapTo5cm: false,
+      manualCapL: 80,
+      manualCapB: 80,
       loadPD: 15,
       loadPL: 12,
       momentMDx: 0,
@@ -223,6 +227,8 @@ export const ECCENTRIC_PILE_PRESETS = [
       capH: 50,
       effectiveDepthDeduction: 10,
       edgeFactorD: 1.0,
+      expandMode: 'min_1d',
+      roundCapTo5cm: false,
       loadPD: 22,
       loadPL: 18,
       momentMDx: 0,
@@ -286,6 +292,8 @@ export const ECCENTRIC_PILE_PRESETS = [
       capH: 60,
       effectiveDepthDeduction: 10,
       edgeFactorD: 1.0,
+      expandMode: 'min_1d',
+      roundCapTo5cm: false,
       loadPD: 36,
       loadPL: 24,
       momentMDx: 0,
@@ -545,7 +553,9 @@ export const ECCENTRIC_PILE_PRESETS = [
       capB: 60,
       capH: 60,
       effectiveDepthDeduction: 10,
-      edgeFactorD: 1.0,
+      edgeFactorD: 1.25,
+      expandMode: 'symmetric',
+      roundCapTo5cm: true,
       loadPD: 34,
       loadPL: 22,
       momentMDx: 0,
@@ -608,7 +618,9 @@ export const ECCENTRIC_PILE_PRESETS = [
       capB: 138,
       capH: 60,
       effectiveDepthDeduction: 10,
-      edgeFactorD: 1.0,
+      edgeFactorD: 1.25,
+      expandMode: 'symmetric',
+      roundCapTo5cm: true,
       loadPD: 50,
       loadPL: 34,
       momentMDx: 0,
@@ -897,18 +909,63 @@ export function calculateEccentricPile(rawInput = {}) {
   const sumY2 = pilesRel.reduce((s, p) => s + p.yr * p.yr, 0);
   const sumXY = pilesRel.reduce((s, p) => s + p.xr * p.yr, 0);
 
-  // ---- STEP 2: Auto-Enlarged Pile Cap Bounds (Preserves >= edgeFactorD * D around all actual piles) ----
+  // ---- STEP 2: Auto-Enlarged Pile Cap Bounds (Supports 4 Engineering Modes + 5cm Rounding + Manual Override!) ----
+  const expandMode = input.expandMode || 'preserve_edge'; // 'min_1d' | 'preserve_edge' | 'symmetric' | 'manual'
+  const roundCapTo5cm = input.roundCapTo5cm !== undefined ? Boolean(input.roundCapTo5cm) : expandMode !== 'min_1d';
   const minEdgeReq = Math.max(edgeFactorD * D, D / 2 + 10);
   const maxOrigAbsX = Math.max(...piles.map((p) => Math.abs(p.x0)));
   const maxOrigAbsY = Math.max(...piles.map((p) => Math.abs(p.y0)));
-  // For 1-pile cap, preserve original edge distance L/2 when shifted; for multi-pile, enforce >= minEdgeReq
-  const edgeClearX = N === 1 ? Math.max(minEdgeReq, capL / 2) : Math.max(minEdgeReq, capL / 2 - maxOrigAbsX);
-  const edgeClearY = N === 1 ? Math.max(minEdgeReq, capB / 2) : minEdgeReq;
+  const origEdgeX = Math.max(0, capL / 2 - maxOrigAbsX);
+  const origEdgeY = Math.max(0, capB / 2 - maxOrigAbsY);
 
-  const xMinReq = Math.min(-capL / 2, ...piles.map((p) => p.x - edgeClearX), -cx / 2 - 15);
-  const xMaxReq = Math.max(capL / 2, ...piles.map((p) => p.x + edgeClearX), cx / 2 + 15);
-  const yMinReq = Math.min(-capB / 2, ...piles.map((p) => p.y - edgeClearY), -cy / 2 - 15);
-  const yMaxReq = Math.max(capB / 2, ...piles.map((p) => p.y + edgeClearY), cy / 2 + 15);
+  // In 'min_1d', multi-pile Y uses bare minEdgeReq (matches DRMK F2E 162.1x60); in 'preserve_edge'/'symmetric', preserves full original edge on ALL sides!
+  const edgeClearX = N === 1 ? Math.max(minEdgeReq, capL / 2) : Math.max(minEdgeReq, origEdgeX);
+  const edgeClearY = expandMode === 'min_1d'
+    ? (N === 1 ? Math.max(minEdgeReq, capB / 2) : minEdgeReq)
+    : (N === 1 ? Math.max(minEdgeReq, capB / 2) : Math.max(minEdgeReq, origEdgeY));
+
+  let xMinReq = Math.min(-capL / 2, ...piles.map((p) => p.x - edgeClearX), -cx / 2 - 15);
+  let xMaxReq = Math.max(capL / 2, ...piles.map((p) => p.x + edgeClearX), cx / 2 + 15);
+  let yMinReq = Math.min(-capB / 2, ...piles.map((p) => p.y - edgeClearY), -cy / 2 - 15);
+  let yMaxReq = Math.max(capB / 2, ...piles.map((p) => p.y + edgeClearY), cy / 2 + 15);
+
+  const ceil5 = (v) => Math.ceil((v - 1e-6) / 5) * 5;
+
+  if (expandMode === 'symmetric') {
+    let halfX = Math.max(Math.abs(xMinReq), Math.abs(xMaxReq));
+    let halfY = Math.max(Math.abs(yMinReq), Math.abs(yMaxReq));
+    let totalX = 2 * halfX;
+    let totalY = 2 * halfY;
+    if (roundCapTo5cm) {
+      totalX = ceil5(totalX);
+      totalY = ceil5(totalY);
+    }
+    xMinReq = -totalX / 2;
+    xMaxReq = totalX / 2;
+    yMinReq = -totalY / 2;
+    yMaxReq = totalY / 2;
+  } else if (expandMode === 'manual') {
+    const manL = Math.max(capL * 0.5, num(input.manualCapL, xMaxReq - xMinReq));
+    const manB = Math.max(capB * 0.5, num(input.manualCapB, yMaxReq - yMinReq));
+    const midX = (xMinReq + xMaxReq) / 2;
+    const midY = (yMinReq + yMaxReq) / 2;
+    xMinReq = midX - manL / 2;
+    xMaxReq = midX + manL / 2;
+    yMinReq = midY - manB / 2;
+    yMaxReq = midY + manB / 2;
+  } else if (roundCapTo5cm) {
+    // Round up cleanly to practical 5 cm formwork increments while keeping all piles inside!
+    const rawL = xMaxReq - xMinReq;
+    const rawB = yMaxReq - yMinReq;
+    const targetL = ceil5(rawL);
+    const targetB = ceil5(rawB);
+    const addL = targetL - rawL;
+    const addB = targetB - rawB;
+    xMinReq -= addL / 2;
+    xMaxReq += addL / 2;
+    yMinReq -= addB / 2;
+    yMaxReq += addB / 2;
+  }
 
   const newCapL = r2(xMaxReq - xMinReq);
   const newCapB = r2(yMaxReq - yMinReq);
@@ -1446,6 +1503,8 @@ export function calculateEccentricPile(rawInput = {}) {
       dDeduct,
       d: r2(d),
       edgeFactorD,
+      expandMode,
+      roundCapTo5cm,
       minEdgeReq: r2(minEdgeReq),
       xMinReq: r2(xMinReq),
       xMaxReq: r2(xMaxReq),

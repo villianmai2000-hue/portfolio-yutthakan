@@ -1515,6 +1515,94 @@ export default function EccentricPileCalculator({ showFeedback }) {
               </label>
             </div>
 
+            {/* Footing Expansion Mode & Edge Clearance Controls */}
+            <div className="p-2.5 rounded-xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/70 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <span className="text-[10.5px] font-extrabold text-emerald-900 dark:text-emerald-200">
+                  รูปแบบการขยายฐานราก ({res.geometry.newCapL} × {res.geometry.newCapB} ซม.)
+                </span>
+                <label className="flex items-center gap-1 text-[10px] font-bold text-emerald-800 dark:text-emerald-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={form.roundCapTo5cm !== undefined ? Boolean(form.roundCapTo5cm) : (form.expandMode || 'preserve_edge') !== 'min_1d'}
+                    onChange={(e) => updateField('roundCapTo5cm', e.target.checked)}
+                    className="accent-emerald-600 rounded"
+                  />
+                  ปัดขึ้นทีละ 5 ซม.
+                </label>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 text-[10px] font-bold">
+                {[
+                  { id: 'min_1d', label: 'ประหยัด (ตาม 1D)' },
+                  { id: 'preserve_edge', label: 'รักษาขอบเดิม' },
+                  { id: 'symmetric', label: 'สมมาตร 2 ฝั่ง' },
+                  { id: 'manual', label: 'กำหนดขนาดเอง' }
+                ].map((mOpt) => {
+                  const active = (form.expandMode || 'preserve_edge') === mOpt.id;
+                  return (
+                    <button
+                      key={mOpt.id}
+                      type="button"
+                      onClick={() => {
+                        const patch = { expandMode: mOpt.id };
+                        if (mOpt.id === 'min_1d') patch.roundCapTo5cm = false;
+                        else if (mOpt.id === 'symmetric' || mOpt.id === 'preserve_edge') patch.roundCapTo5cm = true;
+                        else if (mOpt.id === 'manual') {
+                          patch.manualCapL = Math.ceil(res.geometry.newCapL / 5) * 5;
+                          patch.manualCapB = Math.ceil(res.geometry.newCapB / 5) * 5;
+                        }
+                        setForm((prev) => ({ ...prev, ...patch }));
+                      }}
+                      className={`px-1.5 py-1 rounded-lg border transition-colors ${
+                        active
+                          ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                          : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-emerald-400'
+                      }`}
+                    >
+                      {mOpt.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                <div className="flex items-center gap-1 text-[10px]">
+                  <span className="font-bold text-slate-600 dark:text-slate-300">ระยะขอบเข็ม:</span>
+                  {[
+                    { v: 1.0, lbl: '1.0D (ขั้นต่ำ)' },
+                    { v: 1.25, lbl: '1.25D (มาตรฐาน)' },
+                    { v: 1.5, lbl: '1.5D (เผื่อกว้าง)' }
+                  ].map((opt) => (
+                    <button
+                      key={opt.v}
+                      type="button"
+                      onClick={() => updateField('edgeFactorD', opt.v)}
+                      className={`px-1.5 py-0.5 rounded font-bold border ${
+                        Math.abs((Number(form.edgeFactorD) || 1) - opt.v) < 0.05
+                          ? 'bg-indigo-600 text-white border-indigo-600'
+                          : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700'
+                      }`}
+                    >
+                      {opt.lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {form.expandMode === 'manual' && (
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <div>
+                    <label className="block text-[10px] font-bold text-emerald-800 dark:text-emerald-300 mb-0.5">กำหนด Lใหม่ เอง (ซม.)</label>
+                    <input type="number" step="5" value={form.manualCapL ?? res.geometry.newCapL} onChange={(e) => updateField('manualCapL', e.target.value)} className="w-full px-2 py-1 rounded-lg border border-emerald-400 bg-white dark:bg-slate-900 text-xs font-extrabold" />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold text-emerald-800 dark:text-emerald-300 mb-0.5">กำหนด Bใหม่ เอง (ซม.)</label>
+                    <input type="number" step="5" value={form.manualCapB ?? res.geometry.newCapB} onChange={(e) => updateField('manualCapB', e.target.value)} className="w-full px-2 py-1 rounded-lg border border-emerald-400 bg-white dark:bg-slate-900 text-xs font-extrabold" />
+                  </div>
+                </div>
+              )}
+            </div>
+
             {/* Rebar X & Y */}
             <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-2">
               <div className="p-2 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700">
