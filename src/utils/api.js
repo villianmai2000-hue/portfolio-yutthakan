@@ -156,6 +156,38 @@ export const api = {
   getCadAiPdfUrl: (id) => `${BASE_URL}/cad-ai/jobs/${id}/source.pdf`,
   getCadAiSourceImageUrl: (id) => `${BASE_URL}/cad-ai/jobs/${id}/source-image`,
 
+  // Eccentric Pile Cap & Strap Beam Calculator Excel Export (.xlsx)
+  exportEccentricPileXlsx: async (payload) => {
+    const token = getToken();
+    const response = await fetch(`${BASE_URL}/eccentric-pile/export.xlsx`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+      },
+      body: JSON.stringify(payload)
+    });
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
+      throw new Error(errorData.error || `Export failed (${response.status})`);
+    }
+    const blob = await response.blob();
+    const disposition = response.headers.get('Content-Disposition') || '';
+    const match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+    const fileName = match
+      ? decodeURIComponent(match[1])
+      : `รายการคำนวณเสาเข็มเยื้องศูนย์_${new Date().toISOString().slice(0, 10)}.xlsx`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    return fileName;
+  },
+
   // System Status & Backup
   getStatus: () => request('/status'),
   getSystemStatus: () => request('/status'),

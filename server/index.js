@@ -9,6 +9,7 @@ import { fileURLToPath } from 'url';
 import multer from 'multer';
 import { DataService, connectDB, DEFAULT_OWNER } from './db.js';
 import { buildBbsWorkbookBuffer, buildOffcutsWorkbookBuffer } from './excelExporter.js';
+import { buildEccentricPileWorkbookBuffer } from './eccentricPileExcel.js';
 import {
   DEFAULT_CAD_LAYERS,
   extractVectorsFromPdfBase64,
@@ -765,6 +766,23 @@ app.get('/api/rebar/export/offcuts.xlsx', async (req, res) => {
     res.send(xlsxBuffer);
   } catch (err) {
     console.error('[Export Offcuts XLSX Error]', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Export รายการคำนวณฐานรากเสาเข็มเยื้องศูนย์ & คานร่วม Strap Beam (.xlsx พร้อมสูตรคำนวณจริง)
+app.post('/api/eccentric-pile/export.xlsx', async (req, res) => {
+  try {
+    const payload = req.body || {};
+    const xlsxBuffer = await buildEccentricPileWorkbookBuffer(payload);
+    const rawName = String(payload.footingName || 'Footing').replace(/[\\/:*?"<>|\r\n]+/g, '').trim().slice(0, 32) || 'Footing';
+    const dateTag = new Date().toISOString().slice(0, 10);
+    const fileName = `รายการคำนวณเสาเข็มเยื้องศูนย์_${rawName}_${dateTag}.xlsx`;
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}`);
+    res.send(xlsxBuffer);
+  } catch (err) {
+    console.error('[Export Eccentric Pile XLSX Error]', err);
     res.status(500).json({ error: err.message });
   }
 });

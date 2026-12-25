@@ -8,9 +8,10 @@ import {
   Navigation, Calendar, Clock, Ruler, ClipboardList, CheckCheck,
   Tag, Settings as SettingsIcon, ShieldAlert, FolderPlus, Bell,
   FileSpreadsheet, PhoneCall, ZoomIn, Boxes, Wrench, Send,
-  Recycle, CheckSquare, History, Archive, Compass
+  Recycle, CheckSquare, History, Archive, Compass, Calculator
 } from 'lucide-react';
 import CadAiStudio from './CadAiStudio.jsx';
+import EccentricPileCalculator from './EccentricPileCalculator.jsx';
 import { api } from '../utils/api.js';
 import { compressUltraCompact, formatBytes } from '../utils/compressor.js';
 import { 
@@ -2719,6 +2720,19 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, onForceRelo
           >
             <Compass className="w-4 h-4" /> AI เขียนแบบ AutoCAD สด
             <span className="px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[9px] font-black">LIVE</span>
+          </button>
+
+          {/* Eccentric Pile Cap & Strap Beam Calculation Tab */}
+          <button
+            onClick={() => setActiveTab('eccentric_pile')}
+            className={`px-3 py-2 rounded-xl flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+              activeTab === 'eccentric_pile'
+                ? 'bg-gradient-to-r from-amber-600 to-emerald-600 text-white shadow-sm font-bold'
+                : 'text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/50 font-bold border border-amber-200/80 dark:border-amber-800/50'
+            }`}
+          >
+            <Calculator className="w-4 h-4" /> คำนวณเยื้องศูนย์
+            <span className="px-1.5 py-0.2 rounded-full bg-emerald-600 text-white text-[9px] font-black">NEW</span>
           </button>
 
           <button
@@ -6078,6 +6092,13 @@ export default function AdminPanel({ isOpen, onClose, onRefreshData, onForceRelo
              ======================================================== */}
           {activeTab === 'cad_ai' && (
             <CadAiStudio showFeedback={showFeedback} />
+          )}
+
+          {/* ========================================================
+              TAB: ECCENTRIC PILE CAP & STRAP BEAM CALCULATOR
+             ======================================================== */}
+          {activeTab === 'eccentric_pile' && (
+            <EccentricPileCalculator showFeedback={showFeedback} />
           )}
 
           {/* ========================================================
