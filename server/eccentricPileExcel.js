@@ -222,7 +222,7 @@ export async function buildEccentricPileWorkbookBuffer(rawInput = {}) {
   res.piles.forEach((p, idx) => {
     const row = pStart + idx;
     const bg = idx % 2 === 1 ? C.slateZebra : C.white;
-    ws.getCell(row, 1).value = `P${p.id}`;
+    ws.getCell(row, 1).value = p.label || `P${p.id}`;
     ws.getCell(row, 2).value = p.x0;
     ws.getCell(row, 3).value = p.y0;
     ws.getCell(row, 4).value = p.dx;

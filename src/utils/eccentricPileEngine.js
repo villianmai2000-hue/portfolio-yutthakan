@@ -83,12 +83,12 @@ export function generateDefaultPiles(count, pileSizeCm = 26) {
   const s = Math.max(Math.round(pileSizeCm * 3), 75); // standard 3D spacing
   const half = Math.round(s / 2);
   if (count === 1) {
-    return [{ id: 1, x0: 0, y0: 0, dx: 0, dy: 0 }];
+    return [{ id: 1, label: 'P1', x0: 0, y0: 0, dx: 0, dy: 0 }];
   }
   if (count === 2) {
     return [
-      { id: 1, x0: -half, y0: 0, dx: 0, dy: 0 },
-      { id: 2, x0: half, y0: 0, dx: 0, dy: 0 }
+      { id: 1, label: 'P1', x0: -half, y0: 0, dx: 0, dy: 0 },
+      { id: 2, label: 'P2', x0: half, y0: 0, dx: 0, dy: 0 }
     ];
   }
   if (count === 3) {
@@ -96,37 +96,37 @@ export function generateDefaultPiles(count, pileSizeCm = 26) {
     const yTop = Math.round(hTri * (2 / 3));
     const yBot = -Math.round(hTri * (1 / 3));
     return [
-      { id: 1, x0: 0, y0: yTop, dx: 0, dy: 0 },
-      { id: 2, x0: -half, y0: yBot, dx: 0, dy: 0 },
-      { id: 3, x0: half, y0: yBot, dx: 0, dy: 0 }
+      { id: 1, label: 'P1', x0: 0, y0: yTop, dx: 0, dy: 0 },
+      { id: 2, label: 'P2', x0: -half, y0: yBot, dx: 0, dy: 0 },
+      { id: 3, label: 'P3', x0: half, y0: yBot, dx: 0, dy: 0 }
     ];
   }
   if (count === 4) {
     return [
-      { id: 1, x0: -half, y0: half, dx: 0, dy: 0 },
-      { id: 2, x0: half, y0: half, dx: 0, dy: 0 },
-      { id: 3, x0: -half, y0: -half, dx: 0, dy: 0 },
-      { id: 4, x0: half, y0: -half, dx: 0, dy: 0 }
+      { id: 1, label: 'P1', x0: -half, y0: half, dx: 0, dy: 0 },
+      { id: 2, label: 'P2', x0: half, y0: half, dx: 0, dy: 0 },
+      { id: 3, label: 'P3', x0: -half, y0: -half, dx: 0, dy: 0 },
+      { id: 4, label: 'P4', x0: half, y0: -half, dx: 0, dy: 0 }
     ];
   }
   if (count === 5) {
     const r = Math.round(s * 0.72);
     return [
-      { id: 1, x0: -r, y0: r, dx: 0, dy: 0 },
-      { id: 2, x0: r, y0: r, dx: 0, dy: 0 },
-      { id: 3, x0: 0, y0: 0, dx: 0, dy: 0 },
-      { id: 4, x0: -r, y0: -r, dx: 0, dy: 0 },
-      { id: 5, x0: r, y0: -r, dx: 0, dy: 0 }
+      { id: 1, label: 'P1', x0: -r, y0: r, dx: 0, dy: 0 },
+      { id: 2, label: 'P2', x0: r, y0: r, dx: 0, dy: 0 },
+      { id: 3, label: 'P3', x0: 0, y0: 0, dx: 0, dy: 0 },
+      { id: 4, label: 'P4', x0: -r, y0: -r, dx: 0, dy: 0 },
+      { id: 5, label: 'P5', x0: r, y0: -r, dx: 0, dy: 0 }
     ];
   }
   // 6 piles (3x2 grid)
   return [
-    { id: 1, x0: -s, y0: half, dx: 0, dy: 0 },
-    { id: 2, x0: 0, y0: half, dx: 0, dy: 0 },
-    { id: 3, x0: s, y0: half, dx: 0, dy: 0 },
-    { id: 4, x0: -s, y0: -half, dx: 0, dy: 0 },
-    { id: 5, x0: 0, y0: -half, dx: 0, dy: 0 },
-    { id: 6, x0: s, y0: -half, dx: 0, dy: 0 }
+    { id: 1, label: 'P1', x0: -s, y0: half, dx: 0, dy: 0 },
+    { id: 2, label: 'P2', x0: 0, y0: half, dx: 0, dy: 0 },
+    { id: 3, label: 'P3', x0: s, y0: half, dx: 0, dy: 0 },
+    { id: 4, label: 'P4', x0: -s, y0: -half, dx: 0, dy: 0 },
+    { id: 5, label: 'P5', x0: 0, y0: -half, dx: 0, dy: 0 },
+    { id: 6, label: 'P6', x0: s, y0: -half, dx: 0, dy: 0 }
   ];
 }
 
@@ -518,6 +518,133 @@ export const ECCENTRIC_PILE_PRESETS = [
       strapStirrupLegs: 2,
       strapStirrupSpacing: 15
     }
+  },
+  {
+    id: 'dvp_s11_f2',
+    badge: 'แบบ S-11 (F2 ตามสัญญา)',
+    name: 'F2 ตามสัญญา S-11 — ฐาน 2 ต้น 150×60×60 (5-DB20 / 7-DB16)',
+    subtitle: 'เสาเข็ม □0.26×0.26 ม. (30 ตัน × 2 ต้น) ตอม่อ 30×30 เหล็ก 5-DB20@0.10 + 7-DB16@0.20 + 1-DB16 รัดรอบ',
+    data: {
+      projectName: 'ก่อสร้างอาคารฝ่ายตรวจสอบและซ่อมแซม คลังพัสดุ กรมที่ดิน',
+      ownerName: 'กรมที่ดิน',
+      locationName: 'เขตบางขุนเทียน กรุงเทพมหานคร',
+      footingName: 'F2 (ตามสัญญา S-11)',
+      designerName: 'ยุทธการ คำกลอน',
+      calcDate: new Date().toISOString().slice(0, 10),
+      designCode: 'MR2566',
+      fc: 240,
+      fy: 4000,
+      pileShape: 'square',
+      pileLabel: 'S-26',
+      pileSizeCm: 26,
+      pileSafeLoad: 30,
+      overloadAllowPct: 10,
+      cx: 30,
+      cy: 30,
+      capL: 150,
+      capB: 60,
+      capH: 60,
+      effectiveDepthDeduction: 10,
+      edgeFactorD: 1.0,
+      loadPD: 34,
+      loadPL: 22,
+      momentMDx: 0,
+      momentMLx: 0,
+      momentMDy: 0,
+      momentMLy: 0,
+      includeCapWeight: true,
+      rebarXCount: 5,
+      rebarXSize: 'DB20',
+      rebarYCount: 7,
+      rebarYSize: 'DB16',
+      topBottomCage: false,
+      piles: [
+        { id: 1, label: 'P1', x0: -45, y0: 0, dx: -5, dy: 3 },
+        { id: 2, label: 'P2', x0: 45, y0: 0, dx: 4, dy: -2 }
+      ],
+      enableStrapBeam: false,
+      strapSpanM: 5.0,
+      strapAdjPD: 34,
+      strapAdjPL: 22,
+      strapAdjPileCount: 2,
+      strapAdjPileSafe: 30,
+      strapB: 30,
+      strapH: 60,
+      strapCover: 5.0,
+      strapSoilDepthM: 1.0,
+      strapSoilUnitWt: 1800,
+      strapTopBars: 3,
+      strapTopSize: 'DB20',
+      strapBotBars: 2,
+      strapBotSize: 'DB16',
+      strapStirrupSize: 'DB12',
+      strapStirrupLegs: 2,
+      strapStirrupSpacing: 15
+    }
+  },
+  {
+    id: 'dvp_s11_f3',
+    badge: 'แบบ S-11 (F3 สามเหลี่ยม)',
+    name: 'F3 ตามสัญญา S-11 — ฐาน 3 ต้น 150×138×60 (5-DB20 / DB12)',
+    subtitle: 'เสาเข็ม 3 ต้น □0.26×0.26 ม. (30 ตัน × 3 ต้น = 90 ตัน) ตอม่อ 30×30 เหล็ก 5-DB20 + DB12@0.20 + 1-DB16 รัดรอบ',
+    data: {
+      projectName: 'ก่อสร้างอาคารฝ่ายตรวจสอบและซ่อมแซม คลังพัสดุ กรมที่ดิน',
+      ownerName: 'กรมที่ดิน',
+      locationName: 'เขตบางขุนเทียน กรุงเทพมหานคร',
+      footingName: 'F3 (ตามสัญญา S-11)',
+      designerName: 'ยุทธการ คำกลอน',
+      calcDate: new Date().toISOString().slice(0, 10),
+      designCode: 'MR2566',
+      fc: 240,
+      fy: 4000,
+      pileShape: 'square',
+      pileLabel: 'S-26',
+      pileSizeCm: 26,
+      pileSafeLoad: 30,
+      overloadAllowPct: 10,
+      cx: 30,
+      cy: 30,
+      capL: 150,
+      capB: 138,
+      capH: 60,
+      effectiveDepthDeduction: 10,
+      edgeFactorD: 1.0,
+      loadPD: 50,
+      loadPL: 34,
+      momentMDx: 0,
+      momentMLx: 0,
+      momentMDy: 0,
+      momentMLy: 0,
+      includeCapWeight: true,
+      rebarXCount: 7,
+      rebarXSize: 'DB20',
+      rebarYCount: 7,
+      rebarYSize: 'DB20',
+      topBottomCage: false,
+      piles: [
+        { id: 1, label: 'P1', x0: 0, y0: 52, dx: 4, dy: 5 },
+        { id: 2, label: 'P2', x0: -45, y0: -26, dx: -5, dy: -3 },
+        { id: 3, label: 'P3', x0: 45, y0: -26, dx: 6, dy: -4 }
+      ],
+      enableStrapBeam: false,
+      strapSpanM: 5.0,
+      strapAdjPD: 50,
+      strapAdjPL: 34,
+      strapAdjPileCount: 3,
+      strapAdjPileSafe: 30,
+      strapB: 30,
+      strapH: 65,
+      strapCover: 5.0,
+      strapSoilDepthM: 1.0,
+      strapSoilUnitWt: 1800,
+      strapTopBars: 4,
+      strapTopSize: 'DB20',
+      strapBotBars: 2,
+      strapBotSize: 'DB16',
+      strapStirrupSize: 'DB12',
+      strapStirrupLegs: 2,
+      strapStirrupSpacing: 15
+    }
   }
 ];
 
@@ -745,7 +872,9 @@ export function calculateEccentricPile(rawInput = {}) {
     const x = x0 + dx;
     const y = y0 + dy;
     const shiftTotal = Math.hypot(dx, dy);
-    return { id: p.id || idx + 1, x0, y0, dx, dy, x, y, shiftTotal };
+    const id = p.id || idx + 1;
+    const label = String(p.label || `P${id}`).trim() || `P${id}`;
+    return { id, label, x0, y0, dx, dy, x, y, shiftTotal };
   });
   const N = piles.length;
 

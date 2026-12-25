@@ -187,15 +187,15 @@ export const api = {
     setTimeout(() => URL.revokeObjectURL(url), 5000);
     return fileName;
   },
-  exportEccentricPileDxf: async (payload, version = '2007') => {
+  exportEccentricPileDxf: async (payload, version = '2007', cadStyle = 'detailed') => {
     const token = getToken();
-    const response = await fetch(`${BASE_URL}/eccentric-pile/export.dxf?version=${encodeURIComponent(version)}`, {
+    const response = await fetch(`${BASE_URL}/eccentric-pile/export.dxf?version=${encodeURIComponent(version)}&style=${encodeURIComponent(cadStyle)}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...(token ? { 'Authorization': `Bearer ${token}` } : {})
       },
-      body: JSON.stringify({ ...payload, dxfVersion: version })
+      body: JSON.stringify({ ...payload, dxfVersion: version, cadStyle })
     });
     if (!response.ok) {
       const errorData = await response.json().catch(() => ({}));
@@ -217,15 +217,15 @@ export const api = {
     setTimeout(() => URL.revokeObjectURL(url), 5000);
     return fileName;
   },
-  exportEccentricPileLsp: async (payload) => {
+  exportEccentricPileLsp: async (payload, cadStyle = 'detailed') => {
     const token = getToken();
-    const response = await fetch(`${BASE_URL}/eccentric-pile/export.lsp`, {
+    const response = await fetch(`${BASE_URL}/eccentric-pile/export.lsp?style=${encodeURIComponent(cadStyle)}`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         ...(token ? { 'Authorization': `Bearer ${token}` } : {})
       },
-      body: JSON.stringify(payload)
+      body: JSON.stringify({ ...payload, cadStyle })
     });
     if (!response.ok) {
       const errorData = await response.json().catch(() => ({}));

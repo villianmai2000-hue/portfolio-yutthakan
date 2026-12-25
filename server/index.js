@@ -788,14 +788,16 @@ app.post('/api/eccentric-pile/export.xlsx', async (req, res) => {
   }
 });
 
-// Export แบบแปลน + รูปตัดฐานรากเยื้องศูนย์ & คานร่วม (.DXF เลือกเวอร์ชัน AutoCAD 2007-2022 / R12 ได้!)
+// Export แบบแปลน + รูปตัดฐานรากเยื้องศูนย์ & คานร่วม (.DXF เลือกเวอร์ชัน AutoCAD 2007-2022 / R12 และสไตล์ธรรมดา/สวยงามได้!)
 app.post('/api/eccentric-pile/export.dxf', async (req, res) => {
   try {
     const payload = req.body || {};
     const version = String(req.query.version || payload.dxfVersion || '2007').toUpperCase();
-    const dxf = buildEccentricPileDxf(payload, version);
+    const cadStyle = String(req.query.style || payload.cadStyle || 'detailed').toLowerCase();
+    const dxf = buildEccentricPileDxf(payload, version, cadStyle);
     const rawName = String(payload.footingName || 'Footing').replace(/[\\/:*?"<>|\r\n]+/g, '').trim().slice(0, 32) || 'Footing';
-    const fileName = `แบบขยายเสาเข็มเยื้องศูนย์_${rawName}_CAD${version}.dxf`;
+    const styleTag = cadStyle === 'standard' ? 'Simple' : 'Detailed';
+    const fileName = `แบบขยายเสาเข็มเยื้องศูนย์_${rawName}_${styleTag}_CAD${version}.dxf`;
     res.setHeader('Content-Type', 'application/dxf; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}`);
     res.send(dxf);
@@ -809,7 +811,8 @@ app.post('/api/eccentric-pile/export.dxf', async (req, res) => {
 app.post('/api/eccentric-pile/export.lsp', async (req, res) => {
   try {
     const payload = req.body || {};
-    const lsp = buildEccentricPileLsp(payload);
+    const cadStyle = String(req.query.style || payload.cadStyle || 'detailed').toLowerCase();
+    const lsp = buildEccentricPileLsp(payload, cadStyle);
     const rawName = String(payload.footingName || 'Footing').replace(/[\\/:*?"<>|\r\n]+/g, '').trim().slice(0, 32) || 'Footing';
     const fileName = `แบบขยายเสาเข็มเยื้องศูนย์_${rawName}.lsp`;
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
